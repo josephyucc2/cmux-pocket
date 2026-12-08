@@ -10,23 +10,34 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import app.cmuxpocket.R
 
-/** The chat tab is dark only and does not follow the app theme (design mock CSS variables). */
+/** The chat tab is dark only and does not follow the app theme. Neutrals and clay are sampled from the Claude Android app. */
 object ChatColors {
-    val bg = Color(0xFF262624)
-    val well = Color(0xFF1F1E1D)
-    val card = Color(0xFF30302E)
-    val bubble = Color(0xFF3A3936)
-    val line = Color(0xFF45443F)
-    val ink = Color(0xFFF2EEE3)
-    val muted = Color(0xFFB5AFA3)
-    val clay = Color(0xFFD97757)
-    val clayText = Color(0xFFE8997A)
-    val onClay = Color(0xFF1F1E1D)
-    val ok = Color(0xFF7FB887)
-    val amber = Color(0xFFFFC857)
-    val waitBg = Color(0xFF4A3420)
-    val waitLine = Color(0xFF7A5A2E)
-    val waitInk = Color(0xFFFBE3C0)
+    val bg = Color(0xFF151515)
+    /** User message: darker than [bg]. */
+    val bubble = Color(0xFF0D0D0D)
+    /** Raised surfaces: input box, code blocks, cards. */
+    val composer = Color(0xFF20201E)
+    val composerLine = Color(0xFF3D3C3A)
+    /** Round buttons, menus, badges, inline code. */
+    val chip = Color(0xFF313131)
+    val onChip = Color(0xFFF0EFEB)
+    val ink = Color(0xFFF9F9F7)
+    /** Secondary text and icons. */
+    val ink2 = Color(0xFFC2C2B6)
+    /** Faint text: tool / thinking lines, placeholder, chevrons. */
+    val ink3 = Color(0xFF98958E)
+    val clay = Color(0xFFC96442)
+    val onClay = Color.White
+    /** Lighter than [clay], which is below 4.5:1 as small text on [composer]. */
+    val clayText = Color(0xFFD97757)
+    val red = Color(0xFFC7403D)
+    // Not in the Claude screenshot: state colours, toned down to sit with the neutrals.
+    val ok = Color(0xFF8DAA8A)
+    val amber = Color(0xFFD9B36C)
+    val onAmber = bg
+    val waitBg = Color(0xFF2A241A)
+    val waitLine = Color(0xFF574A33)
+    val waitInk = Color(0xFFECE3D0)
 }
 
 internal fun copyText(context: Context, text: String, @StringRes toast: Int = R.string.chat_copied) {

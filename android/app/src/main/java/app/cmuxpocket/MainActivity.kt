@@ -875,6 +875,8 @@ fun CmuxApp(
                 }
             }
         } else if (chatActive) {
+            // Settings cover the chat in this same window and follow the app theme.
+            if (!showSettingsDialog) app.cmuxpocket.ui.DarkSystemBars(app.cmuxpocket.chat.ui.ChatColors.bg)
             Box(Modifier.fillMaxSize().background(theme.background)) {
                 chatScreen()
                 SessionCompletionBannerHost(

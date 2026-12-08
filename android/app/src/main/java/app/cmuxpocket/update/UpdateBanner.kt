@@ -55,8 +55,8 @@ fun UpdateBanner(manager: UpdateManager, modifier: Modifier = Modifier) {
         modifier = modifier
             .widthIn(max = 320.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(ChatColors.card)
-            .border(1.dp, ChatColors.line, RoundedCornerShape(18.dp))
+            .background(ChatColors.composer)
+            .border(1.dp, ChatColors.composerLine, RoundedCornerShape(18.dp))
             .clickable(enabled = !busy) { act(manager, state) }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -67,10 +67,10 @@ fun UpdateBanner(manager: UpdateManager, modifier: Modifier = Modifier) {
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
         )
         if (busy || state is UpdateState.Interrupted) {
-            Text("　取消", color = ChatColors.muted, fontSize = 12.sp,
+            Text("　取消", color = ChatColors.ink2, fontSize = 12.sp,
                 modifier = Modifier.clickable { manager.cancel() })
         } else if (state is UpdateState.Available) {
-            Text("　✕", color = ChatColors.muted, fontSize = 12.sp,
+            Text("　✕", color = ChatColors.ink2, fontSize = 12.sp,
                 modifier = Modifier.clickable { manager.dismissBanner() })
         }
     }

@@ -155,14 +155,14 @@ fun ChatFileStrip(
                 ) {
                     Box(
                         Modifier.size(132.dp, 176.dp).clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, ChatColors.line, RoundedCornerShape(10.dp)).background(ChatColors.well),
+                            .border(1.dp, ChatColors.composerLine, RoundedCornerShape(10.dp)).background(ChatColors.composer),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (r is Bitmap) Image(r.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         else Spinner(24)
                     }
                     Text(
-                        middleEllipsis(fileName(path), 18), color = ChatColors.muted, fontSize = 13.sp,
+                        middleEllipsis(fileName(path), 18), color = ChatColors.ink2, fontSize = 13.sp,
                         maxLines = 1, modifier = Modifier.padding(top = 4.dp),
                     )
                 }
@@ -176,7 +176,7 @@ fun ChatFileStrip(
         val shape = RoundedCornerShape(12.dp)
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().heightIn(min = 72.dp)
-                .clip(shape).background(ChatColors.card).border(1.dp, ChatColors.line, shape)
+                .clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)
                 .combinedClickable(
                     onClick = { onOpen(ChatPreview.Markdown(path, r)) },
                     onLongClick = { copyText(context, path) },
@@ -192,7 +192,7 @@ fun ChatFileStrip(
                     title ?: fileName(path), color = ChatColors.ink, fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Text(summary, color = ChatColors.muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(summary, color = ChatColors.ink2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.chat_preview), color = ChatColors.clayText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -206,7 +206,7 @@ fun ChatFileStrip(
 internal fun MdBadge() {
     Box(
         Modifier.size(36.dp, 44.dp).clip(RoundedCornerShape(topStart = 5.dp, topEnd = 12.dp, bottomEnd = 5.dp, bottomStart = 5.dp))
-            .background(ChatColors.bubble),
+            .background(ChatColors.chip),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Text("MD", color = ChatColors.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(bottom = 5.dp))
@@ -224,7 +224,7 @@ private fun OverlayBar(path: String, onClose: () -> Unit, modifier: Modifier = M
     val context = LocalContext.current
     Row(modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose, Modifier.size(48.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.chat_back), tint = ChatColors.ink)
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.chat_back), tint = ChatColors.ink2)
         }
         Text(
             middleEllipsis(fileName(path), 28), color = ChatColors.ink, fontFamily = FontFamily.Monospace,
@@ -232,9 +232,9 @@ private fun OverlayBar(path: String, onClose: () -> Unit, modifier: Modifier = M
         )
         Box {
             IconButton(onClick = { menu = true }, Modifier.size(48.dp)) {
-                Icon(Icons.Default.MoreVert, stringResource(R.string.chat_more), tint = ChatColors.ink)
+                Icon(Icons.Default.MoreVert, stringResource(R.string.chat_more), tint = ChatColors.ink2)
             }
-            DropdownMenu(menu, { menu = false }, Modifier.background(ChatColors.bubble)) {
+            DropdownMenu(menu, { menu = false }, Modifier.background(ChatColors.chip)) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_copy_path), color = ChatColors.ink, fontSize = 15.sp) },
                     onClick = { menu = false; copyText(context, path) },
@@ -254,7 +254,6 @@ fun ChatPreviewOverlay(preview: ChatPreview, actions: ChatActions, onClose: () -
             Modifier.fillMaxSize().background(ChatColors.bg).pointerInput(Unit) { detectTapGestures {} },
         ) {
             OverlayBar(preview.path, onClose)
-            Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.line))
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp)

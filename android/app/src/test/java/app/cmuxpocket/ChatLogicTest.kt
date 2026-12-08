@@ -72,6 +72,16 @@ class ChatLogicTest {
         assertEquals(ChatToolState.RUNNING, (rows.last() as ChatRow.Tools).tools.single().state)
     }
 
+    @Test fun onlyTheLastTextOfAFinishedTurnGetsActions() {
+        val items = listOf(user("u1", "go"), text("a", "1"), tool("t1"), result("r1", "t1"), text("b", "2"), user("u2", "more"), text("c", "3"))
+        fun keys(status: SurfaceAgentStatus, pending: List<String> = emptyList()) =
+            finishedReplyKeys(buildChatRows(items, status, pending), status)
+        assertEquals(setOf("b#text", "c#text"), keys(SurfaceAgentStatus.IDLE))
+        assertEquals(setOf("b#text"), keys(SurfaceAgentStatus.WORKING))
+        assertEquals(setOf("b#text"), keys(SurfaceAgentStatus.WORKING, listOf("queued")))
+        assertEquals(setOf("b#text"), keys(SurfaceAgentStatus.UNKNOWN))
+    }
+
     @Test fun keysStayStableAndUniqueWhenAppending() {
         val base = listOf(user("u", "go"), think("k", 1), tool("t1"), result("r1", "t1"), tool("t2"))
         val before = buildChatRows(base, SurfaceAgentStatus.WORKING, listOf("p"))

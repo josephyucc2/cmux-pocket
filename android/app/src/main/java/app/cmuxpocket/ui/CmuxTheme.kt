@@ -1,6 +1,8 @@
 package app.cmuxpocket.ui
 
 import android.app.Activity
+import android.content.Context
+import android.view.View
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -8,6 +10,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -265,16 +268,30 @@ private fun SystemBarAppearance(colors: CmuxColors) {
     val view = LocalView.current
     val context = LocalContext.current
     if (view.isInEditMode) return
-    SideEffect {
-        val window = (context as? Activity)?.window ?: return@SideEffect
-        val controller = WindowCompat.getInsetsController(window, view)
-        controller.isAppearanceLightStatusBars = !colors.isDark
-        controller.isAppearanceLightNavigationBars = !colors.isDark
-        @Suppress("DEPRECATION")
-        window.statusBarColor = colors.background.toArgb()
-        @Suppress("DEPRECATION")
-        window.navigationBarColor = colors.background.toArgb()
-    }
+    SideEffect { paintSystemBars(context, view, colors.background, colors.isDark) }
+}
+
+private fun paintSystemBars(context: Context, view: View, color: Color, dark: Boolean) {
+    val window = (context as? Activity)?.window ?: return
+    val controller = WindowCompat.getInsetsController(window, view)
+    controller.isAppearanceLightStatusBars = !dark
+    controller.isAppearanceLightNavigationBars = !dark
+    @Suppress("DEPRECATION")
+    window.statusBarColor = color.toArgb()
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = color.toArgb()
+}
+
+/** Dark system bars in [color] while this is composed; the theme's bars come back when it leaves. */
+@Composable
+fun DarkSystemBars(color: Color) {
+    val view = LocalView.current
+    val context = LocalContext.current
+    val colors = CmuxTheme.colors
+    if (view.isInEditMode) return
+    // A side effect, so it runs after the one in SystemBarAppearance when the theme changes.
+    SideEffect { paintSystemBars(context, view, color, dark = true) }
+    DisposableEffect(colors) { onDispose { paintSystemBars(context, view, colors.background, colors.isDark) } }
 }
 
 @Composable

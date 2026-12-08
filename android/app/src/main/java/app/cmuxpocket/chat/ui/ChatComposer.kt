@@ -122,16 +122,15 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
     }
 
     val working = state.status == SurfaceAgentStatus.WORKING
-    val hasContent = field.text.isNotBlank() || state.attachments.isNotEmpty()
 
     Column(modifier) {
         if (working && field.text.isNotBlank()) {
-            Text(stringResource(R.string.chat_queue_hint), color = ChatColors.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 6.dp))
+            Text(stringResource(R.string.chat_queue_hint), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 6.dp))
         }
-        val shape = RoundedCornerShape(22.dp)
+        val shape = RoundedCornerShape(26.dp)
         Column(
             Modifier.padding(horizontal = 12.dp).fillMaxWidth()
-                .clip(shape).background(ChatColors.card).border(1.dp, ChatColors.line, shape)
+                .clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)
                 .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
         ) {
             if (state.attachments.isNotEmpty()) {
@@ -155,7 +154,7 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
                         if (field.text.isEmpty()) {
                             Text(
                                 stringResource(if (disabled) R.string.chat_hint_answer_first else R.string.chat_hint_reply),
-                                color = ChatColors.muted, fontSize = 15.sp,
+                                color = ChatColors.ink3, fontSize = 15.sp,
                             )
                         }
                         inner()
@@ -166,11 +165,10 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
                 Box {
                     RoundButton(
                         size = 40, enabled = !disabled, description = stringResource(R.string.chat_add),
-                        modifier = Modifier.border(1.dp, ChatColors.line, CircleShape)
-                            .then(if (menuOpen) Modifier.background(ChatColors.bubble, CircleShape) else Modifier),
+                        modifier = Modifier.background(if (menuOpen) ChatColors.composerLine else ChatColors.chip, CircleShape),
                         onClick = { menuOpen = true },
-                    ) { Icon(Icons.Default.Add, null, tint = ChatColors.ink, modifier = Modifier.size(20.dp)) }
-                    DropdownMenu(menuOpen, { menuOpen = false }, Modifier.width(216.dp).background(ChatColors.bubble)) {
+                    ) { Icon(Icons.Default.Add, null, tint = ChatColors.onChip, modifier = Modifier.size(20.dp)) }
+                    DropdownMenu(menuOpen, { menuOpen = false }, Modifier.width(216.dp).background(ChatColors.chip)) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_add_photo), color = ChatColors.ink, fontSize = 15.sp) },
                             onClick = {
@@ -199,38 +197,35 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
                                 pickFiles.launch(arrayOf("*/*"))
                             },
                         )
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.line))
-                        Text(stringResource(R.string.chat_add_note), color = ChatColors.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.composerLine))
+                        Text(stringResource(R.string.chat_add_note), color = ChatColors.ink2, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 if (working) {
                     RoundButton(
                         size = 32, enabled = true, description = stringResource(R.string.chat_stop),
-                        modifier = Modifier.border(1.dp, ChatColors.line, CircleShape), onClick = actions::stop,
+                        modifier = Modifier.border(1.dp, ChatColors.composerLine, CircleShape), onClick = actions::stop,
                     ) { Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(ChatColors.ink)) }
                     Spacer(Modifier.width(2.dp))
                 }
-                if (hasContent) {
-                    RoundButton(
-                        size = 40, enabled = state.canSend, description = stringResource(R.string.chat_send),
-                        modifier = Modifier.background(ChatColors.clay, CircleShape), onClick = actions::send,
-                    ) { Icon(Icons.Default.ArrowUpward, null, tint = ChatColors.onClay, modifier = Modifier.size(20.dp)) }
-                } else {
-                    RoundButton(
-                        size = 40, enabled = !disabled, description = stringResource(R.string.chat_mic),
-                        modifier = Modifier.background(ChatColors.bubble, CircleShape),
-                        onClick = {
-                            launchSurface = state.surfaceId
-                            val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
-                            try { speech.launch(intent) } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(context, R.string.chat_no_speech, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                    ) { Icon(Icons.Default.Mic, null, tint = ChatColors.ink, modifier = Modifier.size(20.dp)) }
-                }
+                RoundButton(
+                    size = 40, enabled = !disabled, description = stringResource(R.string.chat_mic),
+                    modifier = Modifier.background(ChatColors.chip, CircleShape),
+                    onClick = {
+                        launchSurface = state.surfaceId
+                        val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+                        try { speech.launch(intent) } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, R.string.chat_no_speech, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) { Icon(Icons.Default.Mic, null, tint = ChatColors.ink2, modifier = Modifier.size(20.dp)) }
+                RoundButton(
+                    size = 40, enabled = state.canSend, description = stringResource(R.string.chat_send),
+                    modifier = Modifier.background(ChatColors.clay, CircleShape), onClick = actions::send,
+                ) { Icon(Icons.Default.ArrowUpward, null, tint = ChatColors.onClay, modifier = Modifier.size(20.dp)) }
             }
         }
     }
@@ -262,7 +257,7 @@ private fun AttachmentChip(att: ChatAttachment, onRemove: () -> Unit) {
         if (isImage) value = withContext(Dispatchers.IO) { smallBitmap(context, att.uri) }
     }
     Row(
-        Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).background(ChatColors.bubble).padding(start = 6.dp),
+        Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).background(ChatColors.chip).padding(start = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -271,7 +266,7 @@ private fun AttachmentChip(att: ChatAttachment, onRemove: () -> Unit) {
             Image(t.asImageBitmap(), null, Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
         } else {
             val ext = att.name.substringAfterLast('.', "").take(4).uppercase().ifEmpty { "FILE" }
-            Box(Modifier.height(34.dp).widthIn(min = 28.dp).clip(RoundedCornerShape(topStart = 5.dp, topEnd = 12.dp, bottomEnd = 5.dp, bottomStart = 5.dp)).background(ChatColors.card), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.height(34.dp).widthIn(min = 28.dp).clip(RoundedCornerShape(topStart = 5.dp, topEnd = 12.dp, bottomEnd = 5.dp, bottomStart = 5.dp)).background(ChatColors.composer), contentAlignment = Alignment.BottomCenter) {
                 Text(ext, color = ChatColors.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(start = 3.dp, end = 3.dp, bottom = 3.dp), maxLines = 1)
             }
         }
@@ -281,7 +276,7 @@ private fun AttachmentChip(att: ChatAttachment, onRemove: () -> Unit) {
             Modifier.size(48.dp).clickable(role = Role.Button, onClick = onRemove)
                 .semantics { contentDescription = context.getString(R.string.chat_remove_attachment, att.name) },
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Default.Close, null, tint = ChatColors.muted, modifier = Modifier.size(14.dp)) }
+        ) { Icon(Icons.Default.Close, null, tint = ChatColors.ink2, modifier = Modifier.size(14.dp)) }
     }
 }
 

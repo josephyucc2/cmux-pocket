@@ -80,7 +80,7 @@ internal val LocalMdLongPress = staticCompositionLocalOf<(() -> Unit)?> { null }
 internal val mdParser: Parser = Parser.builder().extensions(listOf(TablesExtension.create())).build()
 
 private val codeSpan = SpanStyle(
-    fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = ChatColors.well,
+    fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = ChatColors.chip,
 )
 private val linkSpan = SpanStyle(color = ChatColors.clayText, textDecoration = TextDecoration.Underline)
 
@@ -194,10 +194,10 @@ private fun Block(node: Node) {
         is Paragraph -> MdText(inlineText(node))
         is BulletList, is OrderedList -> MdList(node)
         is BlockQuote -> Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(ChatColors.line))
+            Box(Modifier.width(3.dp).fillMaxHeight().background(ChatColors.composerLine))
             Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Blocks(node) }
         }
-        is ThematicBreak -> Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.line))
+        is ThematicBreak -> Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.composerLine))
         is FencedCodeBlock -> CodeBlock(node.literal, node.info.orEmpty().trim().substringBefore(' '))
         is IndentedCodeBlock -> CodeBlock(node.literal, "")
         is TableBlock -> MdTable(node)
@@ -242,7 +242,7 @@ internal fun CopyIconButton(text: String, modifier: Modifier = Modifier, @String
         Icon(
             if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
             stringResource(if (copied) R.string.chat_copied else R.string.chat_copy),
-            tint = if (copied) ChatColors.ok else ChatColors.muted, modifier = Modifier.size(16.dp),
+            tint = if (copied) ChatColors.ok else ChatColors.ink2, modifier = Modifier.size(16.dp),
         )
     }
 }
@@ -257,11 +257,11 @@ internal fun CopyWell(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(8.dp)
-    Box(modifier.fillMaxWidth().clip(shape).background(ChatColors.well).border(1.dp, ChatColors.line, shape)) {
+    Box(modifier.fillMaxWidth().clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)) {
         Column {
             // As tall as the copy button, which must not cover the first line.
             Box(Modifier.height(48.dp).padding(start = 12.dp, end = 48.dp), Alignment.CenterStart) {
-                Text(label, color = ChatColors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(label, color = ChatColors.ink3, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             content()
         }
@@ -316,7 +316,7 @@ private fun MdTable(table: TableBlock) {
         val units = texts.maxOf { r -> r.getOrNull(c)?.text?.lines()?.maxOfOrNull { cellUnits(it) } ?: 0 }
         (units * 7.5f + 24f).coerceIn(56f, 260f).dp
     }
-    val lineColor = ChatColors.line
+    val lineColor = ChatColors.composerLine
     Column(
         Modifier.horizontalScroll(rememberScrollState())
             .border(1.dp, lineColor)
@@ -328,7 +328,7 @@ private fun MdTable(table: TableBlock) {
                     val header = cell?.isHeader == true
                     Box(
                         Modifier.width(widths[c]).fillMaxHeight()
-                            .then(if (header) Modifier.background(ChatColors.well) else Modifier)
+                            .then(if (header) Modifier.background(ChatColors.composer) else Modifier)
                             .drawBehind {
                                 val w = 1.dp.toPx()
                                 drawLine(lineColor, Offset(size.width, 0f), Offset(size.width, size.height), w)
@@ -341,7 +341,7 @@ private fun MdTable(table: TableBlock) {
                                 texts[ri][c],
                                 Modifier.fillMaxWidth(),
                                 TextStyle(
-                                    color = if (header) ChatColors.muted else ChatColors.ink,
+                                    color = if (header) ChatColors.ink2 else ChatColors.ink,
                                     fontSize = if (header) 13.sp else 14.sp,
                                     fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
                                     textAlign = cell.alignment.toTextAlign(),

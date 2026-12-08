@@ -1,6 +1,7 @@
 package app.cmuxpocket.usage
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -78,7 +79,7 @@ fun UsageSheet(connected: Boolean, fetch: suspend (fresh: Boolean) -> JsonElemen
         containerColor = ChatColors.bg,
         contentColor = ChatColors.ink,
         dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(ChatColors.line))
+            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(ChatColors.composerLine))
         },
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -89,12 +90,12 @@ fun UsageSheet(connected: Boolean, fetch: suspend (fresh: Boolean) -> JsonElemen
                     contentAlignment = Alignment.Center,
                 ) {
                     if (loading) CircularProgressIndicator(Modifier.size(20.dp), color = ChatColors.clayText, strokeWidth = 2.dp)
-                    else Icon(Icons.Default.Refresh, stringResource(R.string.usage_refresh), tint = ChatColors.ink, modifier = Modifier.size(20.dp))
+                    else Icon(Icons.Default.Refresh, stringResource(R.string.usage_refresh), tint = ChatColors.ink2, modifier = Modifier.size(20.dp))
                 }
             }
             data?.let { d ->
                 localTime(d.burnUntil, zone)?.let { Text(stringResource(R.string.usage_burn_until, it), color = ChatColors.amber, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp)) }
-                if (d.accounts.isEmpty()) Text(stringResource(R.string.usage_empty), color = ChatColors.muted, fontSize = 14.sp)
+                if (d.accounts.isEmpty()) Text(stringResource(R.string.usage_empty), color = ChatColors.ink2, fontSize = 14.sp)
                 d.accounts.forEach { AccountCard(d.accounts, it, zone, loadedAt) }
             }
             error?.let { Text(it, color = ChatColors.clayText, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
@@ -105,16 +106,17 @@ fun UsageSheet(connected: Boolean, fetch: suspend (fresh: Boolean) -> JsonElemen
 
 @Composable
 private fun AccountCard(all: List<UsageAccount>, a: UsageAccount, zone: ZoneId, now: Instant) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp)).background(ChatColors.card).padding(12.dp)) {
+    val shape = RoundedCornerShape(12.dp)
+    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape).padding(12.dp)) {
         Text(a.alias, color = ChatColors.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        a.email?.takeIf { it.isNotBlank() }?.let { Text(it, color = ChatColors.muted, fontSize = 12.sp) }
+        a.email?.takeIf { it.isNotBlank() }?.let { Text(it, color = ChatColors.ink2, fontSize = 12.sp) }
         sameLoginAliases(all, a).takeIf { it.isNotEmpty() }?.let { Text(stringResource(R.string.usage_same_login, it.joinToString("、")), color = ChatColors.amber, fontSize = 12.sp) }
         when (a.source) {
             "stale" -> R.string.usage_stale
             "none" -> R.string.usage_none
             else -> null
         }?.let { Text(stringResource(it), color = ChatColors.clayText, fontSize = 13.sp) }
-        a.note?.takeIf { it.isNotBlank() }?.let { Text(it, color = ChatColors.muted, fontSize = 12.sp) }
+        a.note?.takeIf { it.isNotBlank() }?.let { Text(it, color = ChatColors.ink3, fontSize = 12.sp) }
         a.fiveHour?.let { UsageBar(stringResource(R.string.usage_five_hour), it, zone, now) }
         a.sevenDay?.let { UsageBar(stringResource(R.string.usage_seven_day), it, zone, now) }
         a.scoped.forEach { UsageBar(it.name, it.window, zone, now) }
@@ -124,26 +126,26 @@ private fun AccountCard(all: List<UsageAccount>, a: UsageAccount, zone: ZoneId, 
 @Composable
 private fun UsageBar(label: String, window: UsageWindow, zone: ZoneId, now: Instant) {
     val color = when (usageLevel(window.pct)) {
-        UsageLevel.CRIT -> ChatColors.clayText
-        UsageLevel.WARN -> ChatColors.amber
-        UsageLevel.CALM -> ChatColors.ok
+        UsageLevel.CRIT -> ChatColors.red
+        UsageLevel.WARN -> ChatColors.clay
+        UsageLevel.CALM -> ChatColors.ink2
     }
     Column(Modifier.padding(top = 8.dp)) {
         Row {
             Text(label, color = ChatColors.ink, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            Text(pctText(window.pct), color = color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(pctText(window.pct), color = ChatColors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
         LinearProgressIndicator(
             progress = { barFraction(window.pct) },
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).height(6.dp).clip(RoundedCornerShape(3.dp)),
-            color = color, trackColor = ChatColors.line,
+            color = color, trackColor = ChatColors.chip,
         )
         val resetsAt = parseInstant(window.resetsAt) ?: return@Column
         val time = localTime(window.resetsAt, zone).orEmpty()
         val left = remainingText(resetsAt, now)
         Text(
             if (left == null) stringResource(R.string.usage_reset_done, time) else stringResource(R.string.usage_reset, time, left),
-            color = ChatColors.muted, fontSize = 12.sp,
+            color = ChatColors.ink3, fontSize = 12.sp,
         )
     }
 }

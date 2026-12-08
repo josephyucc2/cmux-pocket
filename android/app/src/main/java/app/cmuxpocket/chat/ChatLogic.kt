@@ -72,6 +72,21 @@ fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: Li
     return rows
 }
 
+/**
+ * Keys of the replies that end a turn: the last text before the next user message. In the latest turn
+ * only once the agent has stopped; a pending message is queued, so it does not end the turn.
+ */
+fun finishedReplyKeys(rows: List<ChatRow>, status: SurfaceAgentStatus): Set<String> {
+    val keys = mutableSetOf<String>()
+    var last: String? = null
+    for (row in rows) when {
+        row is ChatRow.Assistant -> last = row.key
+        row is ChatRow.User && !row.pending -> { last?.let(keys::add); last = null }
+    }
+    if (status == SurfaceAgentStatus.IDLE || status == SurfaceAgentStatus.DEAD) last?.let(keys::add)
+    return keys
+}
+
 private fun userRow(key: String, text: String, images: List<String>, pending: Boolean = false): ChatRow.User {
     val (clean, uploaded) = splitUploadImages(text)
     return ChatRow.User(key, clean, pending, (uploaded + images).distinct())
