@@ -131,6 +131,12 @@ interface ChatActions {
     /** Reads the permission mode off the terminal into [ChatUiState.mode]. */
     fun refreshMode()
     fun setMode(mode: PermissionMode)
+    /** `chat.model.set`; returns null on success (state is updated) or the Gateway's message. */
+    suspend fun setModel(model: String, effort: String?): String?
+    /** `chat.mcp.list`: the servers, or the Gateway's message. */
+    suspend fun mcpList(): Result<List<McpServer>>
+    /** `chat.mcp.reconnect`: the Gateway's message, success or not (second = succeeded). */
+    suspend fun mcpReconnect(name: String): Pair<String, Boolean>
     /** Reads a file from the Mac; null when it is missing, refused or the connection failed.
      *  [maxPx] asks the gateway for a JPEG thumbnail (old gateways ignore it and send the original). */
     suspend fun readFile(path: String, maxPx: Int? = null): ByteArray?

@@ -557,6 +557,27 @@ class ChatControllerTest {
         assertEquals("claude-opus-5-5" to "high", f.controller.state.value.run { model to effort })
     }
 
+    @Test fun modelSetMcpListAndReconnectGoThroughTheGateway() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["chat.history"] = { JsonObject(history("a") + mapOf("model" to JsonPrimitive("claude-opus-5-5"))) }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.handlers["chat.model.set"] = { buildJsonObject { put("model", "claude-sonnet-5-5"); put("effort", JsonNull) } }
+        assertNull(f.controller.setModel("sonnet", "low"))
+        assertEquals("claude-sonnet-5-5" to "low", f.controller.state.value.run { model to effort })
+        assertEquals("sonnet", f.calls.last().params["model"]!!.jsonPrimitive.content)
+        assertEquals("low", f.calls.last().params["effort"]!!.jsonPrimitive.content)
+        f.handlers["chat.model.set"] = { throw Exception("RPC Error: {\"code\":-1,\"message\":\"Claude 工作中，完成後再試\"}") }
+        assertEquals("Claude 工作中，完成後再試", f.controller.setModel("haiku", null))
+        assertFalse(f.calls.last().params.containsKey("effort"))
+        f.handlers["chat.mcp.list"] = { buildJsonObject { put("servers", JsonArray(listOf(buildJsonObject { put("name", "x"); put("status", "failed") }))) } }
+        assertEquals(listOf(McpServer("x", "failed", "")), f.controller.mcpList().getOrThrow())
+        f.handlers["chat.mcp.reconnect"] = { buildJsonObject { put("message", "Reconnected to x") } }
+        assertEquals("Reconnected to x" to true, f.controller.mcpReconnect("x"))
+        f.handlers["chat.mcp.reconnect"] = { throw Exception("RPC Error: {\"code\":-1,\"message\":\"重新連線失敗：x\"}") }
+        assertEquals("重新連線失敗：x" to false, f.controller.mcpReconnect("x"))
+    }
+
     @Test fun unreadablePermissionModeShowsAsUnknown() = runTest {
         val f = Fixture(this); f.standard()
         var reply: suspend (JsonObject) -> JsonElement = { buildJsonObject { put("mode", "plan") } }

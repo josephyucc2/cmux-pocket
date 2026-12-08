@@ -1,6 +1,9 @@
 package app.cmuxpocket
 
 import app.cmuxpocket.chat.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import org.junit.Assert.assertEquals
@@ -248,5 +251,23 @@ class ChatLogicTest {
         assertTrue(defaultChatMode(s("claude", "idle")))
         assertFalse(defaultChatMode(s("claude", null)))
         assertFalse(defaultChatMode(s("codex", "working")))
+    }
+
+    @Test fun modelAliasAndModelSetResult() {
+        assertEquals("sonnet", modelAlias("claude-sonnet-5-5"))
+        assertEquals("opus", modelAlias("claude-opus-5-5[1m]"))
+        assertNull(modelAlias("gpt"))
+        assertNull(modelAlias(null))
+        val r = kotlinx.serialization.json.buildJsonObject { put("model", "claude-haiku-5"); put("effort", kotlinx.serialization.json.JsonNull) }
+        assertEquals("claude-haiku-5" to "max", modelSetResult(r, "max"))
+        val r2 = kotlinx.serialization.json.buildJsonObject { put("model", "m"); put("effort", "low") }
+        assertEquals("m" to "low", modelSetResult(r2, "max"))
+    }
+
+    @Test fun mcpServersParseAndReconnectability() {
+        val o = Json.parseToJsonElement("""{"servers":[{"name":"a","status":"connected","detail":"26 tools"},{"name":"b","status":"needs_auth"},{"status":"x"}]}""").jsonObject
+        assertEquals(listOf(McpServer("a", "connected", "26 tools"), McpServer("b", "needs_auth", "")), parseMcpServers(o))
+        assertTrue(mcpCanReconnect("failed") && mcpCanReconnect("connected") && mcpCanReconnect("pending"))
+        assertFalse(mcpCanReconnect("needs_auth") || mcpCanReconnect("disabled"))
     }
 }

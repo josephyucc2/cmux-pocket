@@ -111,6 +111,7 @@ private fun ChatTopBar(
     onOpenDrawer: () -> Unit,
     onShowTerminal: () -> Unit,
     onOpenUsage: (() -> Unit)?,
+    onOpenMcp: () -> Unit,
 ) {
     val (label, color) = when {
         !connected -> R.string.chat_status_disconnected to ChatColors.ink2
@@ -147,6 +148,10 @@ private fun ChatTopBar(
                     text = { Text(stringResource(R.string.chat_open_terminal), color = ChatColors.ink, fontSize = 15.sp) },
                     onClick = { menu = false; onShowTerminal() },
                 )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_mcp_open), color = ChatColors.ink, fontSize = 15.sp) },
+                    onClick = { menu = false; onOpenMcp() },
+                )
                 if (onOpenUsage != null) DropdownMenuItem(
                     text = { Text(stringResource(R.string.usage_open), color = ChatColors.ink, fontSize = 15.sp) },
                     onClick = { menu = false; onOpenUsage() },
@@ -168,6 +173,7 @@ fun ChatScreen(
 ) {
     val state by actions.state.collectAsState()
     val context = LocalContext.current
+    var mcpOpen by remember { mutableStateOf(false) }
     var preview by remember(state.surfaceId) { mutableStateOf<ChatPreview?>(null) }
     val expanded = remember(state.surfaceId) { mutableStateMapOf<String, Boolean>() }
 
@@ -185,7 +191,7 @@ fun ChatScreen(
     BoxWithConstraints(modifier.fillMaxSize().background(ChatColors.bg)) {
         val maxCardHeight = maxHeight * 0.6f
         Column(Modifier.fillMaxSize()) {
-            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage)
+            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage) { mcpOpen = true }
             if (state.awaitingChoice) ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -222,6 +228,7 @@ fun ChatScreen(
                 Alignment.Center,
             ) { Icon(ChatIcons.Down, stringResource(R.string.chat_to_bottom), tint = ChatColors.ink, modifier = Modifier.size(16.dp)) }
         }
+        if (mcpOpen) ChatMcpSheet(actions) { mcpOpen = false }
         ChatComposer(state, actions, Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }.navigationBarsPadding())
         preview?.let { ChatPreviewOverlay(it, actions) { preview = null } }
     }

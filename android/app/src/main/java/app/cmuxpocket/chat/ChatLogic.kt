@@ -4,6 +4,8 @@ import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import app.cmuxpocket.ui.agentStatus
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -305,3 +307,24 @@ fun composerButtons(working: Boolean, text: String, attachments: Int): ComposerB
     text.isBlank() && attachments == 0 -> ComposerButtons.STOP
     else -> ComposerButtons.STOP_AND_SEND
 }
+
+val MODEL_ALIASES = listOf("opus", "sonnet", "haiku", "fable")
+val EFFORTS = listOf("low", "medium", "high", "xhigh", "max")
+
+/** `claude-sonnet-5-5` -> `sonnet`; null for an id that is none of the four. */
+fun modelAlias(id: String?): String? = id?.let { m -> MODEL_ALIASES.find { it in m.lowercase() } }
+
+/** Model and effort to show after `chat.model.set`: the result's effort wins, else the one picked. */
+fun modelSetResult(result: JsonObject, pickedEffort: String?): Pair<String?, String?> =
+    result["model"]?.jsonPrimitive?.contentOrNull to (result["effort"]?.jsonPrimitive?.contentOrNull ?: pickedEffort)
+
+data class McpServer(val name: String, val status: String, val detail: String)
+
+fun parseMcpServers(result: JsonObject): List<McpServer> = (result["servers"] as? JsonArray).orEmpty().mapNotNull {
+    val o = it as? JsonObject ?: return@mapNotNull null
+    val name = o["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+    McpServer(name, o["status"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["detail"]?.jsonPrimitive?.contentOrNull.orEmpty())
+}
+
+/** needs_auth and disabled cannot be fixed by reconnecting from the phone. */
+fun mcpCanReconnect(status: String): Boolean = status != "needs_auth" && status != "disabled"

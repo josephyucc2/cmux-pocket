@@ -330,6 +330,54 @@ class ChatController(
         }
     }
 
+    private fun gatewayMessage(e: Exception, fallback: String) = rpcError(e).second?.takeIf { it.isNotBlank() } ?: fallback
+
+    override suspend fun setModel(model: String, effort: String?): String? {
+        val sid = cur ?: return "沒有連線"
+        return inputMutex.withLock {
+            try {
+                val r = callRpc("chat.model.set", buildJsonObject {
+                    put("surface_id", sid); put("model", model); if (effort != null) put("effort", effort)
+                }, 45_000).jsonObject
+                val (m, eff) = modelSetResult(r, effort)
+                surfaces[sid]?.let { if (m != null) it.model = m; it.effort = eff }
+                publish()
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                gatewayMessage(e, "切換模型失敗")
+            }
+        }
+    }
+
+    override suspend fun mcpList(): Result<List<McpServer>> {
+        val sid = cur ?: return Result.failure(Exception("沒有連線"))
+        return inputMutex.withLock {
+            try {
+                Result.success(parseMcpServers(callRpc("chat.mcp.list", buildJsonObject { put("surface_id", sid) }, 20_000).jsonObject))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(Exception(gatewayMessage(e, "讀取 MCP 伺服器失敗")))
+            }
+        }
+    }
+
+    override suspend fun mcpReconnect(name: String): Pair<String, Boolean> {
+        val sid = cur ?: return "沒有連線" to false
+        return inputMutex.withLock {
+            try {
+                val r = callRpc("chat.mcp.reconnect", buildJsonObject { put("surface_id", sid); put("name", name) }, 45_000).jsonObject
+                (r["message"]?.jsonPrimitive?.contentOrNull ?: name) to true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                gatewayMessage(e, "重新連線失敗：$name") to false
+            }
+        }
+    }
+
     override fun stop() {
         val sid = cur ?: return
         scope.launch {

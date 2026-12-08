@@ -95,7 +95,7 @@ internal fun ChatAddSheet(
 }
 
 @Composable
-private fun SheetHeader(icon: ImageVector, description: String, title: String, subtitle: String?, onClick: () -> Unit) {
+internal fun SheetHeader(icon: ImageVector, description: String, title: String, subtitle: String?, onClick: () -> Unit) {
     Box(Modifier.fillMaxWidth().height(66.dp), Alignment.Center) {
         Box(Modifier.align(Alignment.CenterStart).padding(start = 2.dp).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick), Alignment.Center) {
             Icon(icon, description, tint = ChatColors.ink, modifier = Modifier.size(21.dp))

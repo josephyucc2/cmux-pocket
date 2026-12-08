@@ -87,6 +87,7 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
     val context = LocalContext.current
     val disabled = state.awaitingChoice
     var sheetOpen by remember { mutableStateOf(false) }
+    var modelOpen by remember { mutableStateOf(false) }
     // The surface that was showing when an external screen was opened; a result for another surface is dropped.
     var launchSurface by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -149,6 +150,7 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
         if (composerExpanded(focused, field.text, state.attachments.size)) 1f else 0f, tween(180), label = "composer",
     )
 
+    if (modelOpen) ChatModelSheet(state, actions) { modelOpen = false }
     if (sheetOpen) ChatAddSheet(
         state, actions,
         onCamera = {
@@ -217,15 +219,12 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
                 ) { Icon(ChatIcons.Plus, null, tint = ChatColors.onChip, modifier = Modifier.size(18.dp)) }
             },
             model = {
-                // Display only: "/model" asks for confirmation mid-conversation and rewrites the account's default model.
-                state.model?.let { model ->
-                    Row(
-                        Modifier.height(36.dp).background(ChatColors.chip, CircleShape).padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(modelLabel(model), color = ChatColors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        state.effort?.let { Text(it.replaceFirstChar(Char::uppercase), color = ChatColors.ink2, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
-                    }
+                Row(
+                    Modifier.height(36.dp).clip(CircleShape).background(ChatColors.chip).clickable(role = Role.Button) { modelOpen = true }.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(state.model?.let(::modelLabel) ?: stringResource(R.string.chat_model_placeholder), color = ChatColors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    state.effort?.let { Text(it.replaceFirstChar(Char::uppercase), color = ChatColors.ink2, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
                 }
             },
             trailing = {

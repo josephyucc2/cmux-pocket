@@ -72,4 +72,17 @@
     <string name="chat_copy_path">複製路徑</string>
     <string name="chat_loading">載入中</string>
     <string name="chat_image_description">圖片 %1$s</string>
+    <string name="chat_model_placeholder">模型</string>
+    <string name="chat_model_title">模型與強度</string>
+    <string name="chat_model_apply">套用</string>
+    <string name="chat_mcp_open">MCP 伺服器</string>
+    <string name="chat_mcp_title">MCP 伺服器</string>
+    <string name="chat_mcp_empty">沒有 MCP 伺服器</string>
+    <string name="chat_mcp_connected">已連線</string>
+    <string name="chat_mcp_failed">連線失敗</string>
+    <string name="chat_mcp_needs_auth">需要到 Mac 上驗證</string>
+    <string name="chat_mcp_disabled">已停用</string>
+    <string name="chat_mcp_pending">連線中</string>
+    <string name="chat_mcp_reconnect">重新連線</string>
+    <string name="chat_mcp_reconnect_failed">全部失敗的重連</string>
 </resources>
