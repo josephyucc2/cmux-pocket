@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Account usage sheet (Traditional Chinese only). -->
+<resources>
+    <string name="usage_open">帳號用量</string>
+    <string name="usage_title">帳號用量</string>
+    <string name="usage_refresh">重新整理</string>
+    <string name="usage_empty">沒有帳號資料</string>
+    <string name="usage_burn_until">燒額度模式到 %1$s</string>
+    <string name="usage_five_hour">5 小時</string>
+    <string name="usage_seven_day">7 天</string>
+    <string name="usage_reset">重置 %1$s（剩 %2$s）</string>
+    <string name="usage_reset_done">已重置 %1$s</string>
+    <string name="usage_stale">資料過舊</string>
+    <string name="usage_none">讀不到</string>
+    <string name="usage_same_login">與 %1$s 同一登入</string>
+</resources>

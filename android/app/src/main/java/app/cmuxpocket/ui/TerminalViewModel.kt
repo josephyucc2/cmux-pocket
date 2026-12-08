@@ -536,6 +536,14 @@ class TerminalViewModel : ViewModel() {
         }
     }
 
+    /** Gateway `usage.accounts`; the gateway serialises runs and allows ~25 s each. */
+    suspend fun usageAccounts(fresh: Boolean): kotlinx.serialization.json.JsonElement =
+        wsClient.callRpc(
+            "usage.accounts",
+            if (fresh) JsonObject(mapOf("fresh" to kotlinx.serialization.json.JsonPrimitive(true))) else JsonObject(emptyMap()),
+            60_000,
+        )
+
     private fun verifyConnectionAfterForeground(target: ConnectionTarget) {
         if (foregroundProbeJob?.isActive == true) return
         val generation = connectionGeneration

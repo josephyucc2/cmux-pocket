@@ -20,6 +20,7 @@ pub mod host;
 pub mod surface;
 pub mod terminal;
 pub mod update;
+pub mod usage;
 pub mod viewport;
 pub mod workspace;
 
@@ -41,6 +42,7 @@ pub struct DispatchContext<'a> {
     pub identity: &'a SurfaceIdentityMap,
     pub uploads_root: &'a Path,
     pub updates_dir: &'a Path,
+    pub usage: &'a Arc<usage::UsageState>,
     pub callbacks: &'a (dyn GatewayCallbacks + 'a),
 }
 
@@ -106,6 +108,7 @@ pub async fn dispatch_rpc<'a>(
             client::dispatch(&ctx, &id_val, method, &params).await
         }
         "update.check" | "update.download" => update::dispatch(&ctx, &id_val, method, &params).await,
+        "usage.accounts" => usage::dispatch(&ctx, &id_val, &params).await,
 
         _ => send_unknown_method(&ctx, &id_val, method).await,
     }

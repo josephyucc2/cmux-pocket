@@ -23,6 +23,7 @@ use tracing::{debug, info, warn};
 use crate::agent::AgentEventSupervisor;
 use crate::chat::ChatPoller;
 use crate::auth::{build_auth_error_invalid_token, build_auth_error_unauthenticated, verify_token};
+use crate::dispatch::usage::UsageState;
 use crate::dispatch::{dispatch_rpc, DispatchContext, GatewayCallbacks};
 use crate::error::GatewayError;
 use crate::health::HealthTracker;
@@ -54,6 +55,7 @@ pub struct CmuxGateway {
     surface_identity: SurfaceIdentityMap,
     uploads_root: PathBuf,
     updates_dir: PathBuf,
+    usage: Arc<UsageState>,
     priority_surfaces: Arc<Mutex<HashSet<String>>>,
     refresh_trigger: Arc<Notify>,
     shutdown_notify: Arc<Notify>,
@@ -117,6 +119,13 @@ fn default_updates_dir() -> PathBuf {
     home.join("Library/Application Support/cmux-pocket-chat/updates")
 }
 
+fn default_quota_command() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(".local/bin/claude-quota")
+}
+
 impl CmuxGateway {
     /// Creates a new `CmuxGateway` after enforcing strict loopback-only bind host validation.
     #[allow(clippy::result_large_err)]
@@ -154,6 +163,7 @@ impl CmuxGateway {
             surface_identity: SurfaceIdentityMap::new(),
             uploads_root: default_uploads_root(),
             updates_dir: default_updates_dir(),
+            usage: Arc::new(UsageState::new(default_quota_command())),
             priority_surfaces: Arc::new(Mutex::new(HashSet::new())),
             refresh_trigger: Arc::new(Notify::new()),
             shutdown_notify: Arc::new(Notify::new()),
@@ -176,6 +186,12 @@ impl CmuxGateway {
     /// Overrides where `update.*` RPCs look for `latest.json` and the APK.
     pub fn with_updates_dir(mut self, updates_dir: PathBuf) -> Self {
         self.updates_dir = updates_dir;
+        self
+    }
+
+    /// Overrides the `claude-quota` executable behind `usage.accounts`.
+    pub fn with_quota_command(mut self, command: PathBuf) -> Self {
+        self.usage = Arc::new(UsageState::new(command));
         self
     }
 
@@ -424,6 +440,7 @@ impl CmuxGateway {
                 identity: &self.surface_identity,
                 uploads_root: &self.uploads_root,
                 updates_dir: &self.updates_dir,
+                usage: &self.usage,
                 callbacks: self.as_ref(),
             };
 

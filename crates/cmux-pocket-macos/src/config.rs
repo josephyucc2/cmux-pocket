@@ -40,6 +40,10 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates_dir: Option<PathBuf>,
 
+    /// Optional explicit path to `claude-quota` (default `~/.local/bin/claude-quota`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_command: Option<PathBuf>,
+
     /// Optional explicit path to `cmux` binary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmux_path: Option<PathBuf>,
@@ -93,6 +97,7 @@ impl Default for GatewayConfig {
             token_path: None,
             log_dir: None,
             updates_dir: None,
+            quota_command: None,
             cmux_path: None,
             extra: toml::Table::new(),
             endpoint: None,
@@ -125,6 +130,10 @@ impl GatewayConfig {
 
         if let Some(updates_dir) = &self.updates_dir {
             validate_outside_cellar(updates_dir, "updates_dir")?;
+        }
+
+        if let Some(quota_command) = &self.quota_command {
+            validate_outside_cellar(quota_command, "quota_command")?;
         }
 
         if let Some(cmux_path) = &self.cmux_path {
@@ -211,6 +220,18 @@ impl GatewayConfig {
                 .home_dir
                 .join("Library/Application Support/cmux-pocket-chat/updates")
         })
+    }
+
+    /// Resolves the `claude-quota` command; a leading `~/` expands to the home directory.
+    pub fn resolve_quota_command(&self, paths: &PocketPaths) -> PathBuf {
+        let p = self
+            .quota_command
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("~/.local/bin/claude-quota"));
+        match p.strip_prefix("~") {
+            Ok(rest) => paths.home_dir.join(rest),
+            Err(_) => p,
+        }
     }
 
     /// Serializes configuration to a formatted TOML string.
@@ -431,6 +452,20 @@ mod tests {
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 8088);
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_resolve_quota_command() {
+        let paths = PocketPaths::from_home_dir(Path::new("/Users/me"));
+        let mut config = GatewayConfig::default();
+        assert_eq!(
+            config.resolve_quota_command(&paths),
+            PathBuf::from("/Users/me/.local/bin/claude-quota")
+        );
+        config.quota_command = Some(PathBuf::from("~/bin/q"));
+        assert_eq!(config.resolve_quota_command(&paths), PathBuf::from("/Users/me/bin/q"));
+        config.quota_command = Some(PathBuf::from("/opt/q"));
+        assert_eq!(config.resolve_quota_command(&paths), PathBuf::from("/opt/q"));
     }
 
     #[test]

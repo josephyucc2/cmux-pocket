@@ -28,6 +28,9 @@ pub const CAP_CLIENT_VISIBILITY: &str = "client.visibility.v1";
 /// Auth may request `"compression": "deflate"` (zlib Binary frames for large JSON).
 pub const CAP_COMPRESSION_DEFLATE: &str = "compression.deflate.v1";
 
+/// `usage.accounts` is understood (Claude account usage from claude-quota).
+pub const CAP_USAGE: &str = "usage.v1";
+
 /// The Gateway can forward a phone's grid to a host that resizes the real PTY.
 /// Advertised only after probing that host capability.
 pub const CAP_TERMINAL_VIEWPORT: &str = "terminal.viewport.v1";
@@ -45,6 +48,7 @@ pub const ALL_CAPABILITIES: &[&str] = &[
     CAP_CHAT,
     CAP_CLIENT_VISIBILITY,
     CAP_COMPRESSION_DEFLATE,
+    CAP_USAGE,
 ];
 
 fn default_auth_type() -> String {
