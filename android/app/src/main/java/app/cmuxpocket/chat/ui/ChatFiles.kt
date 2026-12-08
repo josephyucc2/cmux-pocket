@@ -71,13 +71,22 @@ sealed interface ChatPreview {
 private object Pending
 
 /** Thumbnails and markdown text, keyed by surface + row + path so a later message refetches the file. */
-private val fileCache = object : LruCache<String, Any>(24 * 1024 * 1024) {
+private val fileCache = object : LruCache<String, Any>(cacheBytes()) {
     override fun sizeOf(key: String, value: Any): Int = when (value) {
         is Bitmap -> value.byteCount
         is String -> value.length * 2
         else -> 1
     }
 }
+/** 1/16 of the max heap, at least 8 MB. */
+internal fun cacheBytes(maxMemory: Long = Runtime.getRuntime().maxMemory()): Int =
+    (maxMemory / 16).coerceIn(8L shl 20, Int.MAX_VALUE.toLong()).toInt()
+
+/** Width the list previews ask the gateway for. */
+internal const val THUMB_PX = 512
+
+internal fun thumbKey(surfaceId: String?, rowKey: String, path: String) = "$surfaceId|$rowKey|$path|t$THUMB_PX"
+
 private val downloads = Semaphore(2)
 // Markdown is small; queued behind 10 MB image reads it sat on a spinner for minutes.
 private val docDownloads = Semaphore(2)
@@ -137,7 +146,7 @@ fun ChatFileStrip(
         // Start padding only: thumbnails slide to the screen edge on the right.
         LazyRow(contentPadding = PaddingValues(start = 16.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
             itemsIndexed(images, key = { _, p -> p }) { _, path ->
-                val r = rememberLoaded("$surfaceId|$rowKey|$path") { decodeThumb(actions.readFile(path)) }
+                val r = rememberLoaded(thumbKey(surfaceId, rowKey, path)) { decodeThumb(actions.readFile(path, THUMB_PX)) }
                 if (r == null) return@itemsIndexed
                 Column(
                     Modifier.padding(end = 10.dp).width(132.dp)

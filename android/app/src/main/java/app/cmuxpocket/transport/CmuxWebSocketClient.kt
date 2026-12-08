@@ -165,7 +165,10 @@ class CmuxWebSocketClient(
         Log.i(tag, "onOpen: WebSocket connection open. Sending auth frame...")
         _statusFlow.value = ConnectionStatus.AUTHENTICATING
         val authReq = AuthRequest(type = "auth", token = authToken, clientId = "android-${UUID.randomUUID()}")
-        val authJson = json.encodeToString(AuthRequest.serializer(), authReq)
+        val authJson = buildJsonObject {
+            json.encodeToJsonElement(AuthRequest.serializer(), authReq).jsonObject.forEach { (k, v) -> put(k, v) }
+            put("compression", "deflate")
+        }.toString()
         webSocket.send(authJson)
         DiagnosticsManager.log("WS", "WebSocket onOpen: sent auth frame", listOf(authToken))
     }
@@ -178,6 +181,20 @@ class CmuxWebSocketClient(
         }
     }
 
+
+    override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+        if (this.webSocket !== webSocket) return
+        val receivedNanos = System.nanoTime()
+        val text = try {
+            inflateZlibUtf8(bytes.toByteArray())
+        } catch (e: Exception) {
+            Log.w(tag, "Dropping undecodable binary frame", e)
+            return
+        }
+        runBlocking {
+            inboundChannel.send(InboundMessage(webSocket, text, receivedNanos))
+        }
+    }
 
     private suspend fun processInboundMessage(text: String, receivedNanos: Long) {
         try {
@@ -482,6 +499,22 @@ class CmuxWebSocketClient(
             callRpc("mobile.surface.focus", params)
         } catch (e: Exception) {
             Log.w(tag, "focusSurface failed non-fatally", e)
+        }
+    }
+
+    /** Tells the gateway what to stream; old gateways answer method-not-found (ignored). */
+    suspend fun sendVisibility(visible: Boolean, view: String, surfaceId: String?) {
+        val params = buildJsonObject {
+            put("visible", visible)
+            put("view", view)
+            put("surface_id", surfaceId?.let { JsonPrimitive(it) } ?: JsonNull)
+        }
+        try {
+            callRpc("mobile.client.visibility", params)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(tag, "visibility failed non-fatally", e)
         }
     }
 

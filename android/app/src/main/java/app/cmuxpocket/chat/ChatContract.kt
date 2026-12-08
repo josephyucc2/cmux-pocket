@@ -113,6 +113,7 @@ interface ChatActions {
     fun attach(name: String, uri: Uri)
     fun removeAttachment(id: String)
     fun consumeError()
-    /** Reads a file from the Mac; null when it is missing, refused or the connection failed. */
-    suspend fun readFile(path: String): ByteArray?
+    /** Reads a file from the Mac; null when it is missing, refused or the connection failed.
+     *  [maxPx] asks the gateway for a JPEG thumbnail (old gateways ignore it and send the original). */
+    suspend fun readFile(path: String, maxPx: Int? = null): ByteArray?
 }

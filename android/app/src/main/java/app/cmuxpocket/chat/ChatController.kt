@@ -423,14 +423,16 @@ class ChatController(
         dropAttachment(sid, id)
     }
 
-    override suspend fun readFile(path: String): ByteArray? {
-        if (!path.startsWith(CHAT_IMAGE_PREFIX)) return readChunks("file.read", "path", path)
+    override suspend fun readFile(path: String, maxPx: Int?): ByteArray? {
+        if (!path.startsWith(CHAT_IMAGE_PREFIX)) return readChunks("file.read", "path", path, maxPx)
         val (ref, file) = path.removePrefix(CHAT_IMAGE_PREFIX).split('|', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
         // The original file is cheaper to fetch than base64 inside a transcript line, but may be gone.
-        return file.takeIf { it.isNotEmpty() }?.let { readChunks("file.read", "path", it) } ?: readChunks("chat.image", "ref", ref)
+        // Only file.read can return a server-side thumbnail; chat.image always sends the full image.
+        return file.takeIf { it.isNotEmpty() }?.let { readChunks("file.read", "path", it, maxPx) }
+            ?: readChunks("chat.image", "ref", ref, null)
     }
 
-    private suspend fun readChunks(method: String, key: String, value: String): ByteArray? {
+    private suspend fun readChunks(method: String, key: String, value: String, maxPx: Int?): ByteArray? {
         val sid = cur ?: return null
         return try {
             val out = ByteArrayOutputStream()
@@ -438,6 +440,7 @@ class ChatController(
             while (true) {
                 val r = callRpc(method, buildJsonObject {
                     put("surface_id", sid); put(key, value); put("offset", out.size()); put("length", READ_CHUNK)
+                    if (maxPx != null) put("max_px", maxPx)
                 }, 30_000).jsonObject
                 val sz = r["size"]?.jsonPrimitive?.longOrNull ?: return null
                 if (size >= 0 && sz != size) return null

@@ -339,6 +339,25 @@ class ChatControllerTest {
         assertNull(f.controller.readFile("/x.png"))
     }
 
+    @Test fun readFileSendsMaxPxOnlyWhenAsked() = runTest {
+        val f = Fixture(this); f.standard()
+        val seen = mutableListOf<Boolean>()
+        f.handlers["file.read"] = { p ->
+            seen += p.containsKey("max_px")
+            buildJsonObject { put("size", 1); put("data_base64", Base64.getEncoder().encodeToString(ByteArray(1))) }
+        }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.readFile("/x.png", 512)
+        f.controller.readFile("/x.png")
+        assertEquals(listOf(true, false), seen)
+    }
+
+    @Test fun cacheBytesIsSixteenthOfHeapWithFloor() {
+        assertEquals(32 shl 20, app.cmuxpocket.chat.ui.cacheBytes(512L shl 20))
+        assertEquals(8 shl 20, app.cmuxpocket.chat.ui.cacheBytes(16L shl 20))
+    }
+
     @Test fun readFileReturnsNullWhenSizeChangesMidway() = runTest {
         val f = Fixture(this); f.standard()
         var n = 0

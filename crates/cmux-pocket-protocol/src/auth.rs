@@ -23,6 +23,10 @@ pub const CAP_MULTI_SURFACE: &str = "multi_surface.v1";
 pub const CAP_HOST_WAKE: &str = "mobile.host.wake_cmux.v1";
 /// Claude chat view: transcript history/updates, menu answers, file read/upload.
 pub const CAP_CHAT: &str = "chat.v1";
+/// `mobile.client.visibility` is understood (background / chat-tab traffic saving).
+pub const CAP_CLIENT_VISIBILITY: &str = "client.visibility.v1";
+/// Auth may request `"compression": "deflate"` (zlib Binary frames for large JSON).
+pub const CAP_COMPRESSION_DEFLATE: &str = "compression.deflate.v1";
 
 /// The Gateway can forward a phone's grid to a host that resizes the real PTY.
 /// Advertised only after probing that host capability.
@@ -39,6 +43,8 @@ pub const ALL_CAPABILITIES: &[&str] = &[
     CAP_HOST_WAKE,
     CAP_TERMINAL_VIEWPORT,
     CAP_CHAT,
+    CAP_CLIENT_VISIBILITY,
+    CAP_COMPRESSION_DEFLATE,
 ];
 
 fn default_auth_type() -> String {

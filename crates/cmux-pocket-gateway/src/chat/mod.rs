@@ -20,7 +20,7 @@ use transcript::{read_chat, Cursor, ReadOut};
 /// How often each watching connection's transcript file is checked.
 const FILE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the surface's Claude session is re-resolved (spawns cmux).
-const SESSION_RESOLVE_INTERVAL: Duration = Duration::from_secs(5);
+const SESSION_RESOLVE_INTERVAL: Duration = Duration::from_secs(10);
 /// One connection's poll must never stall the others for long.
 const CLIENT_POLL_BUDGET: Duration = Duration::from_secs(20);
 
@@ -34,6 +34,8 @@ pub struct ChatWatch {
     /// Where the last delivered transcript read stopped.
     pub cursor: Cursor,
     pub resolved_at: Instant,
+    /// (len, mtime) of the transcript at the last read; unchanged means nothing to read.
+    pub last_stat: Option<(u64, std::time::SystemTime)>,
 }
 
 /// Finds the durable UUID of a surface given a `surface:N` ref or a UUID.
@@ -110,6 +112,7 @@ pub async fn history(
             offset: 0,
         },
         resolved_at: Instant::now(),
+        last_stat: None,
     };
     let Some(session) = session else {
         let out = ReadOut {
@@ -148,7 +151,7 @@ async fn poll_client(
     let mut next = watch.clone();
     let mut changed = false;
     if watch.resolved_at.elapsed() >= SESSION_RESOLVE_INTERVAL {
-        // Failures back off too: keep the cached session and retry in 5 s.
+        // Failures back off too: keep the cached session and retry in 10 s.
         next.resolved_at = Instant::now();
         match lookup_session(backend, identity, &watch.surface_id).await {
             Ok(session) => {
@@ -156,6 +159,7 @@ async fn poll_client(
                 changed = new_id != watch.session_id;
                 next.transcript_path = session.map(|s| PathBuf::from(s.transcript_path));
                 if changed {
+                    next.last_stat = None;
                     next.session_id = new_id;
                     next.cursor = Cursor {
                         file_id: 0,
@@ -176,14 +180,27 @@ async fn poll_client(
             client.update_chat_watch(generation, next);
             return;
         }
-        Some(path) => match read_blocking(path, (!changed).then_some(next.cursor)).await {
-            Ok(out) => out,
-            Err(e) => {
-                debug!("chat transcript read failed: {e}");
+        Some(path) => {
+            // Stat before reading: growth during the read shows up as a difference next time.
+            let stat = tokio::fs::metadata(&path)
+                .await
+                .ok()
+                .and_then(|m| m.modified().ok().map(|t| (m.len(), t)));
+            if !changed && stat.is_some() && stat == next.last_stat {
                 client.update_chat_watch(generation, next);
                 return;
             }
-        },
+            next.last_stat = stat;
+            match read_blocking(path, (!changed).then_some(next.cursor)).await {
+            Ok(out) => out,
+            Err(e) => {
+                debug!("chat transcript read failed: {e}");
+                next.last_stat = None;
+                client.update_chat_watch(generation, next);
+                return;
+            }
+            }
+        }
     };
     next.cursor = cursor_of(&out);
     let session_id = next.session_id.clone();
@@ -210,7 +227,7 @@ impl ChatPoller {
             sleep(FILE_POLL_INTERVAL).await;
             let list: Vec<ClientSession> = clients.lock().clone();
             for client in list {
-                if client.is_authenticated() && !client.is_closed() {
+                if client.is_authenticated() && !client.is_closed() && client.is_visible() {
                     let _ = timeout(CLIENT_POLL_BUDGET, poll_client(&backend, &identity, &client))
                         .await;
                 }

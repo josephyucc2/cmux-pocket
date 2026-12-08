@@ -1,7 +1,7 @@
 use futures_util::SinkExt;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -12,6 +12,10 @@ use tracing::{error, warn};
 
 use crate::chat::ChatWatch;
 use crate::error::GatewayError;
+use crate::stats::GatewayStats;
+
+/// JSON at least this long is sent zlib-compressed (Binary) once negotiated.
+pub const COMPRESS_MIN_BYTES: usize = 1024;
 
 /// Type of control message to be delivered via the FIFO control lane.
 pub enum ControlItem {
@@ -44,6 +48,12 @@ pub struct SessionState {
     /// so a poll that started before a newer `chat.history` is discarded.
     pub chat_watch: Option<(u64, ChatWatch)>,
     pub chat_watch_generation: u64,
+    /// Phone app is in the background (`mobile.client.visibility`); default visible.
+    pub hidden: bool,
+    /// Phone shows the chat tab instead of the terminal.
+    pub chat_view: bool,
+    /// Content signature of the last render frame queued for this session.
+    pub last_render_sig: Option<u64>,
 }
 
 /// Manages one connected client session with dual-lane WebSocket scheduling:
@@ -57,11 +67,22 @@ pub struct ClientSession {
     state: Arc<Mutex<SessionState>>,
     control_tx: mpsc::UnboundedSender<ControlMessage>,
     notify: Arc<Notify>,
+    stats: Arc<GatewayStats>,
+    compress: Arc<AtomicBool>,
+    /// Request id -> method, so the writer can label RPC responses.
+    pending: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl ClientSession {
     /// Creates a new `ClientSession` and returns both the handle and receiver for the writer loop.
     pub fn new(session_id: String) -> (Self, mpsc::UnboundedReceiver<ControlMessage>) {
+        Self::with_stats(session_id, GatewayStats::new())
+    }
+
+    pub fn with_stats(
+        session_id: String,
+        stats: Arc<GatewayStats>,
+    ) -> (Self, mpsc::UnboundedReceiver<ControlMessage>) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let notify = Arc::new(Notify::new());
         let session = Self {
@@ -71,6 +92,9 @@ impl ClientSession {
             state: Arc::new(Mutex::new(SessionState::default())),
             control_tx,
             notify,
+            stats,
+            compress: Arc::new(AtomicBool::new(false)),
+            pending: Arc::new(Mutex::new(HashMap::new())),
         };
         (session, control_rx)
     }
@@ -110,7 +134,83 @@ impl ClientSession {
             guard.active_surface_id = surface_id;
             guard.focus_generation = guard.focus_generation.wrapping_add(1);
             guard.latest_render_frame = None;
+            guard.last_render_sig = None;
         }
+    }
+
+    pub fn stats(&self) -> &Arc<GatewayStats> {
+        &self.stats
+    }
+
+    /// Turns on zlib compression of large outbound frames (after `auth.compression`).
+    pub fn enable_compression(&self) {
+        self.compress.store(true, Ordering::SeqCst);
+    }
+
+    /// Remembers which method a request id belongs to (labels its response in stats).
+    pub fn note_request(&self, id: &Value, method: &str) {
+        if id.is_null() {
+            return;
+        }
+        let mut p = self.pending.lock();
+        if p.len() > 1024 {
+            p.clear();
+        }
+        p.insert(id.to_string(), method.to_string());
+    }
+
+    /// False while the app is backgrounded.
+    pub fn is_visible(&self) -> bool {
+        !self.state.lock().hidden
+    }
+
+    /// True when render frames should be fetched and pushed for this session.
+    pub fn wants_render(&self) -> bool {
+        let g = self.state.lock();
+        !g.hidden && !g.chat_view
+    }
+
+    /// Stores visibility; returns true when the phone just came back to the terminal
+    /// (needs a fresh frame, and a tree sync if it became visible).
+    pub fn set_visibility(&self, visible: bool, chat_view: bool) -> bool {
+        let mut g = self.state.lock();
+        let was_active = !g.hidden && !g.chat_view;
+        let was_visible = !g.hidden;
+        g.hidden = !visible;
+        g.chat_view = chat_view;
+        (visible && !was_visible) || (visible && !chat_view && !was_active)
+    }
+
+    /// Forgets the last pushed frame signature so the next frame is always sent.
+    pub fn reset_render_sig(&self) {
+        self.state.lock().last_render_sig = None;
+    }
+
+    /// Like `enqueue_render_frame`, but skips a frame whose content signature equals the last one queued.
+    pub fn enqueue_render_frame_if_changed(
+        &self,
+        surface_id: &str,
+        focus_gen: u64,
+        frame: Value,
+        sig: u64,
+    ) -> bool {
+        {
+            let g = self.state.lock();
+            if g.last_render_sig == Some(sig)
+                && g.active_surface_id.as_deref() == Some(surface_id)
+                && g.focus_generation == focus_gen
+            {
+                return true;
+            }
+        }
+        let ok = self.enqueue_render_frame(surface_id, focus_gen, frame);
+        if ok {
+            let mut g = self.state.lock();
+            if g.focus_generation == focus_gen {
+                g.last_render_sig = Some(sig);
+            }
+        }
+        ok
     }
 
     /// Starts following a chat transcript, replacing any previous watch.
@@ -280,6 +380,26 @@ impl ClientSession {
         }
     }
 
+    /// Stats label for an outbound JSON message.
+    fn stat_kind(&self, val: &Value) -> String {
+        if let Some(ev) = val.get("event").and_then(|v| v.as_str()) {
+            return format!("event:{ev}");
+        }
+        if matches!(
+            val.get("type").and_then(|v| v.as_str()),
+            Some("auth_ok" | "auth_error")
+        ) {
+            return "auth".to_string();
+        }
+        if let Some(id) = val.get("id") {
+            return match self.pending.lock().remove(&id.to_string()) {
+                Some(m) => format!("rpc:{m}"),
+                None => "rpc".to_string(),
+            };
+        }
+        "other".to_string()
+    }
+
     /// Runs the writer loop on the split WebSocket sink until session close.
     pub async fn run_writer<S>(
         self,
@@ -321,7 +441,13 @@ impl ClientSession {
                             }
                         };
 
-                        let send_res = sink.send(Message::Text(raw)).await;
+                        let kind = self.stat_kind(&val);
+                        let raw_len = raw.len();
+                        let (message, wire) = encode(raw, self.compress.load(Ordering::SeqCst));
+                        let send_res = sink.send(message).await;
+                        if send_res.is_ok() {
+                            self.stats.record(&kind, wire, raw_len);
+                        }
                         match send_res {
                             Ok(()) => {
                                 if let Some(ack) = msg.ack_sender {
@@ -365,11 +491,15 @@ impl ClientSession {
                     "data": slot.frame,
                 });
                 if let Ok(raw) = serde_json::to_string(&frame_msg) {
-                    if let Err(e) = sink.send(Message::Text(raw)).await {
+                    let raw_len = raw.len();
+                    let (message, wire) = encode(raw, self.compress.load(Ordering::SeqCst));
+                    if let Err(e) = sink.send(message).await {
                         warn!("WebSocket render frame send error: {}", e);
                         self.close();
                         break;
                     }
+                    self.stats
+                        .record("event:terminal.render_grid", wire, raw_len);
                 }
             }
 
@@ -386,4 +516,22 @@ impl ClientSession {
             }
         }
     }
+}
+
+/// Text frame, or (compression negotiated, JSON >= 1024 bytes) a Binary zlib frame.
+/// Returns the message and its payload size on the wire.
+fn encode(raw: String, compress: bool) -> (Message, usize) {
+    if compress && raw.len() >= COMPRESS_MIN_BYTES {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        if enc.write_all(raw.as_bytes()).is_ok() {
+            if let Ok(buf) = enc.finish() {
+                let n = buf.len();
+                return (Message::Binary(buf), n);
+            }
+        }
+    }
+    let n = raw.len();
+    (Message::Text(raw), n)
 }
