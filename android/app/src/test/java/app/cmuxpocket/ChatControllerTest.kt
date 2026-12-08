@@ -380,15 +380,17 @@ class ChatControllerTest {
         assertTrue(f.controller.state.value.rows.none { (it as ChatRow.User).pending })
     }
 
-    @Test fun unmatchedPendingClearsAfterFiveMinutes() = runTest {
+    @Test fun unmatchedPendingClearsAfterFiveMinutesOnceIdle() = runTest {
         val f = Fixture(this); f.standard()
         f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
         settle()
         f.sendWithImage("never echoed")
         settle()
-        advanceTimeBy(4 * 60_000L); runCurrent()
+        advanceTimeBy(6 * 60_000L); runCurrent()
+        // Still working (a long tool run): the queued bubble must stay.
         assertTrue(f.controller.state.value.rows.any { (it as ChatRow.User).pending })
-        advanceTimeBy(61_000L); runCurrent()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        advanceTimeBy(31_000L); runCurrent()
         assertTrue(f.controller.state.value.rows.isEmpty())
     }
 
