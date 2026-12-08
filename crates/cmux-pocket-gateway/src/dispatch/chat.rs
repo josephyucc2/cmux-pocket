@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 use crate::chat::files::{self, MAX_UPLOAD_BYTES};
-use crate::chat::{self, menu, mode};
+use crate::chat::{self, menu, mode, slash};
 use crate::dispatch::DispatchContext;
 use crate::error::GatewayError;
 
@@ -104,6 +104,33 @@ pub(crate) async fn dispatch(
                     Err(mode::SetModeError::Backend(e)) => (CODE_BACKEND_UNAVAILABLE, format!("cmux unavailable: {e}")),
                 };
                 let _ = session.send_json(json!({"id": id, "error": {"code": code, "message": message}})).await;
+            });
+            Ok(())
+        }
+        "chat.model.set" | "chat.mcp.list" | "chat.mcp.reconnect" => {
+            let (session, id, backend) = (ctx.session.clone(), id_val.clone(), ctx.backend.clone());
+            let (surface_id, method, params) = (surface_id.to_string(), method.to_string(), params.clone());
+            // Like chat.mode.set: typing and waiting for Claude must not block this connection.
+            tokio::spawn(async move {
+                let arg = |key: &str| params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+                let term = slash::Surface { backend, id: surface_id };
+                let result = match method.as_str() {
+                    "chat.model.set" => slash::set_model(&term, arg("model"), arg("effort")).await,
+                    "chat.mcp.list" => slash::mcp_list(&term).await,
+                    _ => slash::mcp_reconnect(&term, arg("name").unwrap_or("")).await,
+                };
+                let reply = match result {
+                    Ok(v) => json!({"id": id, "result": v}),
+                    Err(e) => {
+                        let (code, message) = match e {
+                            slash::SlashError::Invalid(m) => (CODE_INVALID_PARAMS, m.to_string()),
+                            slash::SlashError::Refused(m) => (CODE_BACKEND_UNAVAILABLE, m),
+                            slash::SlashError::Backend(e) => (CODE_BACKEND_UNAVAILABLE, format!("cmux unavailable: {e}")),
+                        };
+                        json!({"id": id, "error": {"code": code, "message": message}})
+                    }
+                };
+                let _ = session.send_json(reply).await;
             });
             Ok(())
         }

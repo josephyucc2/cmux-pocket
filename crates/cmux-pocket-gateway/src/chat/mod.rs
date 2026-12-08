@@ -3,6 +3,7 @@
 pub mod files;
 pub mod menu;
 pub mod mode;
+pub mod slash;
 pub mod transcript;
 
 use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, CmuxError};

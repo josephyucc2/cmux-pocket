@@ -105,6 +105,13 @@ data class ChatUiState(
     val mode: String? = null,
     /** Modes this session turned out not to offer. */
     val unsupportedModes: Set<String> = emptySet(),
+    /** `chat.model.set` is running for this surface; the model sheet shows progress and cannot resend. */
+    val modelBusy: Boolean = false,
+    /** The Gateway's message from the last failed `chat.model.set`. */
+    val modelError: String? = null,
+    /** Counts successful `chat.model.set`s, so an open sheet knows its apply went through. */
+    val modelApplied: Int = 0,
+    val mcp: McpPanel = McpPanel(),
     /** One-shot message for a toast; clear with [ChatActions.consumeError]. */
     val error: String? = null,
 ) {
@@ -131,6 +138,12 @@ interface ChatActions {
     /** Reads the permission mode off the terminal into [ChatUiState.mode]. */
     fun refreshMode()
     fun setMode(mode: PermissionMode)
+    /** `chat.model.set` with only what changed (null = keep); runs to the end even if the sheet closes. */
+    fun setModel(model: String?, effort: String?)
+    /** `chat.mcp.list` into [ChatUiState.mcp]. */
+    fun loadMcp()
+    /** `chat.mcp.reconnect` for each name, then lists again. */
+    fun reconnectMcp(names: List<String>)
     /** Reads a file from the Mac; null when it is missing, refused or the connection failed.
      *  [maxPx] asks the gateway for a JPEG thumbnail (old gateways ignore it and send the original). */
     suspend fun readFile(path: String, maxPx: Int? = null): ByteArray?

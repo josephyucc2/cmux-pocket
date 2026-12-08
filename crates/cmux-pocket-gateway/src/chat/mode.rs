@@ -31,7 +31,12 @@ const SET_TIMEOUT: Duration = Duration::from_secs(10);
 /// Surfaces whose mode is being changed: two cycles at once would press past each other's target.
 static SWITCHING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-struct Switching<'a>(&'a str);
+pub(super) struct Switching<'a>(&'a str);
+
+/// Claims the surface for one keystroke-driving operation (mode, model, MCP); `None` while another runs.
+pub(super) fn claim(surface_id: &str) -> Option<Switching<'_>> {
+    SWITCHING.lock().insert(surface_id.to_string()).then(|| Switching(surface_id))
+}
 
 impl Drop for Switching<'_> {
     fn drop(&mut self) {
@@ -94,10 +99,9 @@ pub async fn set_mode(
     surface_id: &str,
     target: &str,
 ) -> Result<&'static str, SetModeError> {
-    if !SWITCHING.lock().insert(surface_id.to_string()) {
+    let Some(_switching) = claim(surface_id) else {
         return Err(SetModeError::Refused("正在切換中"));
-    }
-    let _switching = Switching(surface_id);
+    };
     timeout(SET_TIMEOUT, cycle_to(backend, surface_id, target))
         .await
         .unwrap_or(Err(SetModeError::Refused("切換模式逾時，請到終端確認")))

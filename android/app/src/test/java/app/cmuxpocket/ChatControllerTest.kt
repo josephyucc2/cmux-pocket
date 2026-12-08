@@ -557,6 +557,69 @@ class ChatControllerTest {
         assertEquals("claude-opus-5-5" to "high", f.controller.state.value.run { model to effort })
     }
 
+    @Test fun modelSetMcpListAndReconnectGoThroughTheGateway() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["chat.history"] = { JsonObject(history("a") + mapOf("model" to JsonPrimitive("claude-opus-5-5"), "effort" to JsonPrimitive("high"))) }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.handlers["chat.model.set"] = { buildJsonObject { put("model", "claude-sonnet-5-5"); put("effort", JsonNull) } }
+        f.controller.setModel("sonnet", "low")
+        settle()
+        assertEquals(Triple("claude-sonnet-5-5", "low", 1), f.controller.state.value.run { Triple(model, effort, modelApplied) })
+        assertEquals("sonnet", f.calls.last().params["model"]!!.jsonPrimitive.content)
+        assertEquals("low", f.calls.last().params["effort"]!!.jsonPrimitive.content)
+        // Effort only: no model key, so the Gateway does not type /model.
+        f.handlers["chat.model.set"] = { buildJsonObject { put("model", JsonNull); put("effort", "max") } }
+        f.controller.setModel(null, "max")
+        settle()
+        assertFalse(f.calls.last().params.containsKey("model"))
+        assertEquals("claude-sonnet-5-5" to "max", f.controller.state.value.run { model to effort })
+        f.handlers["chat.model.set"] = { throw Exception("RPC Error: {\"code\":-1,\"message\":\"Claude 工作中，完成後再試\"}") }
+        f.controller.setModel("haiku", null)
+        settle()
+        assertEquals("Claude 工作中，完成後再試", f.controller.state.value.modelError)
+        assertFalse(f.calls.last().params.containsKey("effort"))
+        assertEquals("claude-sonnet-5-5", f.controller.state.value.model)
+
+        var listed = listOf("failed")
+        f.handlers["chat.mcp.list"] = { buildJsonObject { put("servers", JsonArray(listed.map { st -> buildJsonObject { put("name", "x"); put("status", st) } })) } }
+        f.controller.loadMcp()
+        settle()
+        assertEquals(McpPanel(loaded = true, servers = listOf(McpServer("x", "failed", ""))), f.controller.state.value.mcp)
+        f.handlers["chat.mcp.reconnect"] = { listed = listOf("connected"); buildJsonObject { put("message", "Reconnected to x") } }
+        f.controller.reconnectMcp(listOf("x"))
+        settle()
+        assertEquals(McpPanel(loaded = true, servers = listOf(McpServer("x", "connected", "")), message = "Reconnected to x"), f.controller.state.value.mcp)
+        f.handlers["chat.mcp.reconnect"] = { throw Exception("RPC Error: {\"code\":-1,\"message\":\"重新連線失敗：x\"}") }
+        f.controller.reconnectMcp(listOf("x"))
+        settle()
+        assertEquals("重新連線失敗：x", f.controller.state.value.mcp.message)
+    }
+
+    @Test fun modelAndMcpCallsOutliveTheSheetAndRunOnceAtATime() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        val gate = CompletableDeferred<Unit>()
+        f.handlers["chat.model.set"] = { gate.await(); buildJsonObject { put("model", "claude-haiku-5-5"); put("effort", "low") } }
+        f.controller.setModel("haiku", "low")
+        settle()
+        assertTrue(f.controller.state.value.modelBusy)
+        // A second apply while one runs is not sent.
+        f.controller.setModel("opus", null)
+        settle()
+        assertEquals(1, f.calls.count { it.method == "chat.model.set" })
+        // A message sent meanwhile waits for the model switch: it must not be typed into the same box.
+        f.controller.setDraft("hi")
+        f.controller.send()
+        settle()
+        val afterSet = f.calls.drop(f.calls.indexOfFirst { it.method == "chat.model.set" } + 1)
+        assertFalse(afterSet.any { it.method == "mobile.terminal.input" || it.method == "chat.prompt" })
+        gate.complete(Unit)
+        settle()
+        assertEquals(Triple("claude-haiku-5-5", false, 1), f.controller.state.value.run { Triple(model, modelBusy, modelApplied) })
+    }
+
     @Test fun unreadablePermissionModeShowsAsUnknown() = runTest {
         val f = Fixture(this); f.standard()
         var reply: suspend (JsonObject) -> JsonElement = { buildJsonObject { put("mode", "plan") } }
