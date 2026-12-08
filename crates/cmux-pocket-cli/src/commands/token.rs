@@ -5,10 +5,11 @@ use crate::error::CliError;
 use crate::output::{print_success, token_fingerprint};
 use cmux_pocket_macos::{
     get_current_uid, launchctl_kickstart_cmd, load_config, load_token, rotate_token, GatewayConfig,
-    LaunchdTarget, PocketPaths, DEFAULT_LAUNCHD_LABEL,
+    CommandSpec, LaunchdTarget, PocketPaths, DEFAULT_LAUNCHD_LABEL,
 };
 use serde::Serialize;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize)]
 pub struct TokenPathData {
@@ -30,6 +31,40 @@ pub struct TokenRotateData {
     pub new_fingerprint: String,
     pub service_reloaded: bool,
     pub note: String,
+}
+
+/// Token file read by the installed LaunchAgent, or `None` when it cannot be determined.
+fn service_token_path(service_paths: &PocketPaths) -> Option<PathBuf> {
+    // Index 4 is the `--config` value written by `generate_launchd_plist`.
+    let out = CommandSpec::new("/usr/bin/plutil")
+        .args(["-extract", "ProgramArguments.4", "raw", "-o", "-"])
+        .arg(service_paths.plist_file.to_string_lossy())
+        .to_std_command()
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let config_file = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim_end_matches('\n'));
+    let config = load_config(&config_file).ok()?;
+    config
+        .resolve_token_path(&service_paths.with_custom_config(&config_file))
+        .canonicalize()
+        .ok()
+}
+
+/// Restarts the LaunchAgent through `run` only if it reads `token_path`; returns whether it restarted.
+pub fn reload_service_using_token(
+    service_paths: &PocketPaths,
+    token_path: &Path,
+    run: impl FnOnce(&CommandSpec) -> bool,
+) -> bool {
+    let uses_token = service_token_path(service_paths)
+        .is_some_and(|used| token_path.canonicalize().is_ok_and(|rotated| rotated == used));
+    uses_token
+        && run(&launchctl_kickstart_cmd(
+            &LaunchdTarget::Gui(get_current_uid()),
+            DEFAULT_LAUNCHD_LABEL,
+            true,
+        ))
 }
 
 /// Handles `cmux-pocket token` subcommands.
@@ -102,17 +137,12 @@ pub async fn handle_token(
             let new_token = rotate_token(&token_path)?;
             let new_fp = token_fingerprint(&new_token);
 
-            // Attempt to kickstart running launchd service if registered
-            let mut service_reloaded = false;
-            let uid = get_current_uid();
-            let target = LaunchdTarget::Gui(uid);
-            let kickstart_cmd = launchctl_kickstart_cmd(&target, DEFAULT_LAUNCHD_LABEL, true);
-
-            if let Ok(status) = kickstart_cmd.to_std_command().status() {
-                if status.success() {
-                    service_reloaded = true;
-                }
-            }
+            // The label is per user, not per config: only restart the service that reads this token.
+            let service_reloaded = PocketPaths::discover().is_ok_and(|service_paths| {
+                reload_service_using_token(&service_paths, &token_path, |cmd| {
+                    cmd.to_std_command().status().is_ok_and(|s| s.success())
+                })
+            });
 
             let note = "Token rotated successfully. IMPORTANT: You MUST update your Android cmux Pocket connection profile with the new token.".to_string();
 

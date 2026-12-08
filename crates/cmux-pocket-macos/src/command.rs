@@ -80,7 +80,20 @@ impl CommandSpec {
     }
 
     /// Constructs a standard `std::process::Command` ready for execution.
+    ///
+    /// With `CMUX_POCKET_NO_LAUNCHD=1`, `launchctl` is replaced by a command that fails
+    /// with an explanation, so tests never touch the user's live services.
     pub fn to_std_command(&self) -> StdCommand {
+        if self.program == "launchctl"
+            && std::env::var_os("CMUX_POCKET_NO_LAUNCHD").is_some_and(|v| v == "1")
+        {
+            let mut cmd = StdCommand::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "echo 'launchctl skipped: CMUX_POCKET_NO_LAUNCHD=1' >&2; exit 1",
+            ]);
+            return cmd;
+        }
         let mut cmd = StdCommand::new(&self.program);
         cmd.args(&self.args);
         for (k, v) in &self.env {
