@@ -12,6 +12,8 @@ val releaseKeyPassword = providers.gradleProperty("releaseKeyPassword").orNull
 // Acceptance builds pass this so the APK installs over the published versionCode.
 // The release workflow leaves it unset, so a real release stays at the default.
 val acceptanceVersionCode = providers.gradleProperty("acceptanceVersionCode").orNull?.toInt()
+// scripts/publish-chat-update.sh stamps in-app update builds (e.g. 0.4.2-chat.<sha>).
+val versionNameOverride = providers.gradleProperty("versionNameOverride").orNull
 val hasReleaseSigning = listOf(
     releaseStoreFile,
     releaseStorePassword,
@@ -28,7 +30,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = acceptanceVersionCode ?: 10
-        versionName = "0.4.2"
+        versionName = versionNameOverride ?: "0.4.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

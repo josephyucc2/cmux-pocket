@@ -181,6 +181,11 @@ class TerminalViewModel : ViewModel() {
         openStream = { uri -> attachmentReader(uri) },
     )
 
+    val update = app.cmuxpocket.update.UpdateManager(
+        scope = viewModelScope,
+        callRpc = { method, params, timeout -> wsClient.callRpc(method, params, timeout) },
+    )
+
     // Capabilities are cleared on disconnect; keep the last known answer so the screen does not flip.
     private val _chatSupported = MutableStateFlow(false)
     val chatSupported: StateFlow<Boolean> = _chatSupported.asStateFlow()
@@ -330,6 +335,7 @@ class TerminalViewModel : ViewModel() {
                     }
                     ConnectionStatus.CONNECTED -> {
                         reachedConnected = true
+                        update.onConnected()
                         announcedFailureRes = null
                         clearConnectionFailureNotice()
                         reconnectAttempt = 0
@@ -520,6 +526,7 @@ class TerminalViewModel : ViewModel() {
      * immediately instead of leaving the terminal on a stale screen.
      */
     fun onAppForegrounded() {
+        if (wsClient.statusFlow.value == ConnectionStatus.CONNECTED) update.autoCheck()
         val target = lastConnectionTarget ?: return
         if (manualDisconnect) return
         when (wsClient.statusFlow.value) {

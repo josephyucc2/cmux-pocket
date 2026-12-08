@@ -36,6 +36,10 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_dir: Option<PathBuf>,
 
+    /// Optional explicit directory holding the in-app update APK and `latest.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates_dir: Option<PathBuf>,
+
     /// Optional explicit path to `cmux` binary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmux_path: Option<PathBuf>,
@@ -88,6 +92,7 @@ impl Default for GatewayConfig {
             port: default_port(),
             token_path: None,
             log_dir: None,
+            updates_dir: None,
             cmux_path: None,
             extra: toml::Table::new(),
             endpoint: None,
@@ -116,6 +121,10 @@ impl GatewayConfig {
 
         if let Some(log_dir) = &self.log_dir {
             validate_outside_cellar(log_dir, "log_dir")?;
+        }
+
+        if let Some(updates_dir) = &self.updates_dir {
+            validate_outside_cellar(updates_dir, "updates_dir")?;
         }
 
         if let Some(cmux_path) = &self.cmux_path {
@@ -193,6 +202,15 @@ impl GatewayConfig {
         self.log_dir
             .clone()
             .unwrap_or_else(|| paths.log_dir.clone())
+    }
+
+    /// Resolves the in-app update directory (default `~/Library/Application Support/cmux-pocket-chat/updates`).
+    pub fn resolve_updates_dir(&self, paths: &PocketPaths) -> PathBuf {
+        self.updates_dir.clone().unwrap_or_else(|| {
+            paths
+                .home_dir
+                .join("Library/Application Support/cmux-pocket-chat/updates")
+        })
     }
 
     /// Serializes configuration to a formatted TOML string.
