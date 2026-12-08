@@ -18,6 +18,7 @@ pub mod events;
 pub mod host;
 pub mod surface;
 pub mod terminal;
+pub mod update;
 pub mod viewport;
 pub mod workspace;
 
@@ -38,6 +39,7 @@ pub struct DispatchContext<'a> {
     pub viewport_leases: &'a ViewportLeaseManager,
     pub identity: &'a SurfaceIdentityMap,
     pub uploads_root: &'a Path,
+    pub updates_dir: &'a Path,
     pub callbacks: &'a (dyn GatewayCallbacks + 'a),
 }
 
@@ -98,6 +100,8 @@ pub async fn dispatch_rpc<'a>(
 
         "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer" | "file.read"
         | "file.upload" => chat::dispatch(&ctx, &id_val, method, &params).await,
+
+        "update.check" | "update.download" => update::dispatch(&ctx, &id_val, method, &params).await,
 
         _ => send_unknown_method(&ctx, &id_val, method).await,
     }

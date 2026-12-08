@@ -28,6 +28,9 @@ import kotlinx.coroutines.launch
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import app.cmuxpocket.update.UpdateBanner
+import app.cmuxpocket.update.UpdateEnv
+import app.cmuxpocket.update.UpdateInstaller
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -102,6 +105,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val updatesDir = java.io.File(cacheDir, "updates")
+        val updatePrefs = getSharedPreferences("gateway_update", MODE_PRIVATE)
+        UpdateInstaller.onFailure = { viewModel.update.onInstallFailed(it) }
+        viewModel.update.env = UpdateEnv(
+            updatesDir = updatesDir,
+            currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+            lastCheckMs = { updatePrefs.getLong("last_check", 0L) },
+            setLastCheckMs = { updatePrefs.edit().putLong("last_check", it).apply() },
+            // applicationContext: the ViewModel outlives this activity across rotations.
+            canInstall = { UpdateInstaller.canInstall(applicationContext) },
+            openInstallPermissionSettings = { UpdateInstaller.openPermissionSettings(applicationContext) },
+            install = { UpdateInstaller.install(applicationContext, it) },
+        )
         viewModel.attachmentReader = { uri -> applicationContext.contentResolver.openInputStream(uri) }
         handleDeepLinkIntent(intent)
         handleNotificationIntent(intent)
@@ -132,6 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.update.onResumed()
         syncFloatingWindowSettings()
         updatePictureInPictureParams()
         refreshForegroundMode()
@@ -956,6 +973,14 @@ fun CmuxApp(
             }
         }
 
+        UpdateBanner(
+            manager = viewModel.update,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = (if (chatActive) 64 else 52).dp + (if (activeCompletion != null) 48.dp else 0.dp))
+        )
+
         // Single, stable root-level TerminalImeBridge instance
         TerminalImeBridge(
             onSendText = { surfaceId, text ->
@@ -1124,6 +1149,7 @@ fun CmuxApp(
         if (showSettingsDialog) {
             BackHandler(onBack = settingsOnDismiss)
             SettingsScreen(
+                updateManager = viewModel.update,
                 hostInput = hostInput,
                 portInput = portInput,
                 tokenInput = tokenInput,

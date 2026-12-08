@@ -52,6 +52,7 @@ pub struct CmuxGateway {
     clients: Arc<Mutex<Vec<ClientSession>>>,
     surface_identity: SurfaceIdentityMap,
     uploads_root: PathBuf,
+    updates_dir: PathBuf,
     priority_surfaces: Arc<Mutex<HashSet<String>>>,
     refresh_trigger: Arc<Notify>,
     shutdown_notify: Arc<Notify>,
@@ -103,6 +104,13 @@ fn default_uploads_root() -> PathBuf {
     home.join("Library/Caches/cmux-pocket/uploads")
 }
 
+fn default_updates_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join("Library/Application Support/cmux-pocket-chat/updates")
+}
+
 impl CmuxGateway {
     /// Creates a new `CmuxGateway` after enforcing strict loopback-only bind host validation.
     #[allow(clippy::result_large_err)]
@@ -139,6 +147,7 @@ impl CmuxGateway {
             clients: Arc::new(Mutex::new(Vec::new())),
             surface_identity: SurfaceIdentityMap::new(),
             uploads_root: default_uploads_root(),
+            updates_dir: default_updates_dir(),
             priority_surfaces: Arc::new(Mutex::new(HashSet::new())),
             refresh_trigger: Arc::new(Notify::new()),
             shutdown_notify: Arc::new(Notify::new()),
@@ -154,6 +163,12 @@ impl CmuxGateway {
     /// Installs the host controller that serves `mobile.host.*` RPCs.
     pub fn with_host_controller(mut self, host_controller: SharedHostController) -> Self {
         self.host_controller = host_controller;
+        self
+    }
+
+    /// Overrides where `update.*` RPCs look for `latest.json` and the APK.
+    pub fn with_updates_dir(mut self, updates_dir: PathBuf) -> Self {
+        self.updates_dir = updates_dir;
         self
     }
 
@@ -394,6 +409,7 @@ impl CmuxGateway {
                 viewport_leases: &self.viewport_leases,
                 identity: &self.surface_identity,
                 uploads_root: &self.uploads_root,
+                updates_dir: &self.updates_dir,
                 callbacks: self.as_ref(),
             };
 

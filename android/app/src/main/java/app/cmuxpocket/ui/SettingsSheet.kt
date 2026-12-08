@@ -99,6 +99,7 @@ fun SettingsScreen(
     accessoryKeys: List<AccessoryKeyItem> = AccessoryKeyCatalog.defaultKeys(),
     onAccessoryKeysChange: (List<AccessoryKeyItem>) -> Unit = {},
     onResetAccessoryKeys: () -> Unit = {},
+    updateManager: app.cmuxpocket.update.UpdateManager? = null,
 ) {
     val theme = CmuxTheme.colors
     val uriHandler = LocalUriHandler.current
@@ -402,6 +403,7 @@ fun SettingsScreen(
                         }
 
                         SettingsSection.UPDATES -> item {
+                            Column {
                             ReleaseSection(
                                 currentVersion = currentVersion,
                                 isChecking = isCheckingUpdate,
@@ -434,6 +436,8 @@ fun SettingsScreen(
                                     }
                                 }
                             )
+                            updateManager?.let { app.cmuxpocket.update.GatewayUpdateRow(it) }
+                            }
                         }
 
                         SettingsSection.OPENSOURCE -> item {

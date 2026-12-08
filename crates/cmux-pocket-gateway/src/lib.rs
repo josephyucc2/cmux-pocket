@@ -12,6 +12,7 @@ pub mod poller;
 pub mod server;
 pub mod session;
 pub mod surface_locks;
+pub mod updates;
 pub mod viewport;
 
 pub use agent::{AgentEventSupervisor, CompletionForward, EventDedup, SurfaceCompletionGate};

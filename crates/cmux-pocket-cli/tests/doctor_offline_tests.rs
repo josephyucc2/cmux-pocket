@@ -36,6 +36,7 @@ async fn test_doctor_offline_with_valid_config_and_token() {
         port: 8088,
         token_path: None,
         log_dir: None,
+        updates_dir: None,
         cmux_path: None,
         endpoint: None,
         endpoints: Vec::new(),

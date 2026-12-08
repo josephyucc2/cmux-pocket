@@ -76,9 +76,11 @@ pub async fn handle_gateway(
             };
 
             let gateway = Arc::new(
-                CmuxGateway::new(&config.host, config.port, &token, backend)?.with_host_controller(
-                    Arc::new(MacOsHostController::new(config.cmux_path.clone())),
-                ),
+                CmuxGateway::new(&config.host, config.port, &token, backend)?
+                    .with_host_controller(Arc::new(MacOsHostController::new(
+                        config.cmux_path.clone(),
+                    )))
+                    .with_updates_dir(config.resolve_updates_dir(paths)),
             );
 
             let listener = match gateway.start().await {
