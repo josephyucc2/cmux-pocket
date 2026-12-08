@@ -1,6 +1,7 @@
 package app.cmuxpocket.ui
 
 import app.cmuxpocket.R
+import app.cmuxpocket.chat.ui.ChatColors as C
 import androidx.compose.ui.res.stringResource
 import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.protocol.WorkspaceInfo
@@ -58,15 +59,14 @@ fun SessionSurfaceDrawer(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val theme = CmuxTheme.colors
 
     // Open fully expanded: the half-height state hid most workspaces behind a second drag.
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = theme.containerBg,
-        contentColor = theme.onContainer,
-        scrimColor = theme.scrim,
+        containerColor = C.sheet,
+        contentColor = C.ink,
+        scrimColor = C.sheetScrim,
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -74,7 +74,7 @@ fun SessionSurfaceDrawer(
                     .width(36.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(theme.controlBorder)
+                    .background(C.sheetHandle)
             )
         },
         modifier = modifier
@@ -96,7 +96,7 @@ fun SessionSurfaceDrawer(
                         text = stringResource(R.string.drawer_title),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        color = theme.onContainer,
+                        color = C.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -115,14 +115,18 @@ fun SessionSurfaceDrawer(
                             onClick = {
                                 onDismissRequest()
                                 onSettingsClick()
-                            }
+                            },
+                            background = C.sheetCircle,
+                            tint = C.ink
                         )
 
                         // Close icon button
                         CircleIconButton(
                             icon = Icons.Default.Close,
                             contentDescription = stringResource(R.string.main_close),
-                            onClick = onDismissRequest
+                            onClick = onDismissRequest,
+                            background = C.sheetCircle,
+                            tint = C.ink
                         )
                     }
                 }
@@ -130,7 +134,7 @@ fun SessionSurfaceDrawer(
                 Text(
                     text = stringResource(R.string.drawer_host_summary, hostLabel, workspaces.size),
                     fontSize = 12.sp,
-                    color = theme.onContainerMuted,
+                    color = C.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp, bottom = 14.dp)
@@ -150,7 +154,7 @@ fun SessionSurfaceDrawer(
                             text = stringResource(R.string.drawer_active_surfaces),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = theme.onContainerMuted,
+                            color = C.ink3,
                             letterSpacing = 0.5.sp,
                             modifier = Modifier.padding(bottom = 8.dp, start = 2.dp)
                         )
@@ -223,7 +227,7 @@ fun SessionSurfaceDrawer(
                                 text = stringResource(R.string.drawer_workspace_switcher),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = theme.onContainerMuted,
+                                color = C.ink3,
                                 letterSpacing = 0.5.sp
                             )
 
@@ -231,7 +235,7 @@ fun SessionSurfaceDrawer(
                                 text = stringResource(R.string.drawer_new),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = theme.primary,
+                                color = C.clayText,
                                 modifier = Modifier.clickable {
                                     onDismissRequest()
                                     onNewWorkspaceClick()
@@ -272,17 +276,14 @@ private fun SurfaceCard(
     onRename: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val theme = CmuxTheme.colors
     val agentStatus = surface.agentStatus()
 
-    val cardBg = if (isSelected) theme.primary.copy(alpha = 0.15f) else theme.cardBg
-    val cardBorder = if (isSelected) theme.primary else theme.cardBorder
+    val cardBg = if (isSelected) C.sheetRowSelected else C.sheetRow
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(cardBg)
-            .border(1.5.dp, cardBorder, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(10.dp)
     ) {
@@ -297,7 +298,7 @@ private fun SurfaceCard(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
-                    color = theme.onContainer,
+                    color = if (isSelected) C.blue else C.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -311,49 +312,49 @@ private fun SurfaceCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(theme.accentOrange.copy(alpha = 0.2f))
+                            .background(C.chip)
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
-                            text = stringResource(R.string.drawer_state_working),
+                            text = "● " + stringResource(R.string.drawer_state_working),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = theme.accentOrangeInk
+                            color = C.ink2
                         )
                     }
                 } else if (agentStatus == SurfaceAgentStatus.NEEDS_INPUT) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(theme.accentBlue.copy(alpha = 0.2f))
+                            .background(C.chip)
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.drawer_state_needs_input),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = theme.accentBlueInk
+                            color = C.blue
                         )
                     }
                 } else if (agentStatus == SurfaceAgentStatus.DEAD) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(theme.accentRed.copy(alpha = 0.2f))
+                            .background(C.chip)
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.drawer_state_dead),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = theme.accentRedInk
+                            color = C.red
                         )
                     }
                 } else {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(theme.controlBg)
+                            .background(C.chip)
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
@@ -365,7 +366,7 @@ private fun SurfaceCard(
                                 }
                             ),
                             fontSize = 10.sp,
-                            color = theme.onContainerMuted
+                            color = C.ink3
                         )
                     }
                 }
@@ -378,20 +379,20 @@ private fun SurfaceCard(
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = stringResource(R.string.menu_rename),
-                                tint = theme.onContainerMuted,
+                                tint = C.ink3,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                         DropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
-                            modifier = Modifier.background(theme.containerBg)
+                            modifier = Modifier.background(C.chip)
                         ) {
                             if (onRename != null) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.menu_rename), color = theme.onContainer) },
+                                    text = { Text(stringResource(R.string.menu_rename), color = C.ink) },
                                     leadingIcon = {
-                                        Icon(Icons.Default.Edit, contentDescription = null, tint = theme.onContainer, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Edit, contentDescription = null, tint = C.ink, modifier = Modifier.size(16.dp))
                                     },
                                     onClick = {
                                         menuExpanded = false
@@ -400,9 +401,9 @@ private fun SurfaceCard(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.menu_close), color = theme.accentRed) },
+                                text = { Text(stringResource(R.string.menu_close), color = C.red) },
                                 leadingIcon = {
-                                    Icon(Icons.Default.Close, contentDescription = null, tint = theme.accentRed, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Close, contentDescription = null, tint = C.red, modifier = Modifier.size(16.dp))
                                 },
                                 onClick = {
                                     menuExpanded = false
@@ -420,7 +421,7 @@ private fun SurfaceCard(
                 text = previewText,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
-                color = theme.onContainerMuted,
+                color = C.ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -433,13 +434,11 @@ private fun NewSurfaceCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val theme = CmuxTheme.colors
     Box(
         modifier = modifier
             .heightIn(min = 62.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(theme.cardBg)
-            .border(1.dp, theme.primary.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+            .border(1.dp, C.composerLine, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(10.dp),
         contentAlignment = Alignment.Center
@@ -451,7 +450,7 @@ private fun NewSurfaceCard(
             Icon(
                 imageVector = Icons.Default.Add,
                 contentDescription = null,
-                tint = theme.primary,
+                tint = C.ink2,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
@@ -459,7 +458,7 @@ private fun NewSurfaceCard(
                 text = stringResource(R.string.drawer_new_surface),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = theme.primary
+                color = C.ink2
             )
         }
     }
@@ -473,16 +472,13 @@ private fun WorkspaceCard(
     onRename: (() -> Unit)? = null,
     onClose: (() -> Unit)? = null
 ) {
-    val theme = CmuxTheme.colors
-    val cardBg = if (isCurrent) theme.accentGreen.copy(alpha = 0.13f) else theme.cardBg
-    val cardBorder = if (isCurrent) theme.accentGreen.copy(alpha = 0.4f) else theme.cardBorder
+    val cardBg = if (isCurrent) C.sheetRowSelected else C.sheetRow
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(cardBg)
-            .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -495,7 +491,7 @@ private fun WorkspaceCard(
             Icon(
                 imageVector = Icons.Default.Folder,
                 contentDescription = null,
-                tint = if (isCurrent) theme.accentGreenInk else theme.onContainerMuted,
+                tint = if (isCurrent) C.ink else C.ink2,
                 modifier = Modifier.size(20.dp)
             )
 
@@ -506,7 +502,7 @@ private fun WorkspaceCard(
                     text = if (isCurrent) stringResource(R.string.drawer_workspace_current, workspace.name) else workspace.name,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = theme.onContainer,
+                    color = C.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -517,7 +513,7 @@ private fun WorkspaceCard(
                         workspace.pathLabel.ifBlank { stringResource(R.string.drawer_default_path) }
                     ),
                     fontSize = 11.sp,
-                    color = theme.onContainerMuted,
+                    color = C.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -529,14 +525,14 @@ private fun WorkspaceCard(
                 Text(
                     text = "● " + stringResource(R.string.drawer_connected),
                     fontSize = 12.sp,
-                    color = theme.accentGreenInk,
+                    color = C.ok,
                     fontWeight = FontWeight.Medium
                 )
             } else {
                 Text(
                     text = stringResource(R.string.drawer_switch),
                     fontSize = 12.sp,
-                    color = theme.primary,
+                    color = C.clayText,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -550,20 +546,20 @@ private fun WorkspaceCard(
                     Icon(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = stringResource(R.string.menu_rename),
-                        tint = theme.onContainerMuted,
+                        tint = C.ink3,
                         modifier = Modifier.size(16.dp)
                     )
                 }
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(theme.containerBg)
+                    modifier = Modifier.background(C.chip)
                 ) {
                     if (onRename != null) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.menu_rename), color = theme.onContainer) },
+                            text = { Text(stringResource(R.string.menu_rename), color = C.ink) },
                             leadingIcon = {
-                                Icon(Icons.Default.Edit, contentDescription = null, tint = theme.onContainer, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = C.ink, modifier = Modifier.size(16.dp))
                             },
                             onClick = {
                                 menuExpanded = false
@@ -573,9 +569,9 @@ private fun WorkspaceCard(
                     }
                     if (onClose != null) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.menu_delete), color = theme.accentRed) },
+                            text = { Text(stringResource(R.string.menu_delete), color = C.red) },
                             leadingIcon = {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = theme.accentRed, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = C.red, modifier = Modifier.size(16.dp))
                             },
                             onClick = {
                                 menuExpanded = false

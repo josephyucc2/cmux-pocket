@@ -42,6 +42,14 @@ object ChatColors {
     val waitBg = Color(0xFF2A241A)
     val waitLine = Color(0xFF574A33)
     val waitInk = Color(0xFFECE3D0)
+    // Bottom sheet (Sessions & Surfaces), sampled from the Claude app's model picker sheet.
+    val sheet = Color(0xFF131313)
+    val sheetRow = Color(0xFF1E1E1E)
+    /** Selected sheet row: Claude marks selection with blue text, not a coloured frame. */
+    val sheetRowSelected = Color(0xFF2A2A2A)
+    val sheetHandle = Color(0xFF333333)
+    val sheetCircle = Color(0xFF353535)
+    val sheetScrim = Color(0x990C0C0C)
 }
 
 internal fun copyText(context: Context, text: String, @StringRes toast: Int = R.string.chat_copied) {
