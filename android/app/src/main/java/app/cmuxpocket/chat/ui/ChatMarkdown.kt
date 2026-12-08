@@ -259,8 +259,8 @@ internal fun CopyWell(
     val shape = RoundedCornerShape(8.dp)
     Box(modifier.fillMaxWidth().clip(shape).background(ChatColors.well).border(1.dp, ChatColors.line, shape)) {
         Column {
-            // Shorter than the 48dp button: only the button's empty edge overlaps the content.
-            Box(Modifier.height(40.dp).padding(start = 12.dp, top = 8.dp, end = 48.dp), Alignment.CenterStart) {
+            // As tall as the copy button, which must not cover the first line.
+            Box(Modifier.height(48.dp).padding(start = 12.dp, end = 48.dp), Alignment.CenterStart) {
                 Text(label, color = ChatColors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             content()

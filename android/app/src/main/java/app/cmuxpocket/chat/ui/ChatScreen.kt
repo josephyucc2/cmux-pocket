@@ -247,6 +247,7 @@ private fun AssistantText(row: ChatRow.Assistant, expanded: SnapshotStateMap<Str
             .semantics { onLongClick(menuLabel) { openMenu(); true } }
             // Only notes where the finger is, so the menu opens there; the texts inside handle the gesture.
             .pointerInput(Unit) { awaitEachGesture { press = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position } }
+            // Blank space only: texts, code blocks and buttons inside consume the down, so this never starts on them.
             .pointerInput(Unit) { detectTapGestures(onLongPress = { openMenu() }) },
     ) {
         CompositionLocalProvider(LocalMdLongPress provides openMenu) {
