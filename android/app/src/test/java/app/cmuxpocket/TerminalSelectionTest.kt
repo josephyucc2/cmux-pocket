@@ -105,28 +105,52 @@ class TerminalSelectionTest {
     }
 
     @Test
-    fun copyAsOneLineRemovesClaudeBulletAndGutter() {
-        val selection = selectRows(
-            "⏺  ./gradlew :app:testDebugUnitTest",
-            "│  :app:assembleDebug",
-            "⎿  --console=plain",
-            columns = 42
-        )
+    fun copyAsOneLineRemovesMatchingPrefixes() {
+        val selection = selectRows("│ rg", "│ --files", columns = 20)
+
+        assertEquals("rg --files", extractSelectedText(selection, singleLine = true))
+    }
+
+    @Test
+    fun copyAsOneLinePreservesMixedPrefixes() {
+        val selection = selectRows("printf '%s'", "  • literal bullet", "  │literal bar", columns = 24)
 
         assertEquals(
-            "./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain",
+            "printf '%s' • literal bullet │literal bar",
             extractSelectedText(selection, singleLine = true)
         )
     }
 
     @Test
-    fun bothCopyModesJoinSoftWrapFromPartiallySelectedFirstRow() {
+    fun defaultCopyPreservesFullWidthSeparators() {
+        val selection = selectRows("┌────┐", "└────┘", columns = 6)
+
+        assertEquals("┌────┐\n└────┘", extractSelectedText(selection))
+        assertEquals("┌────┐\n└────┘", extractScreenText(selection.viewport.grid, columns = 6, singleLine = false))
+    }
+
+    @Test
+    fun onlyCopyAsOneLineJoinsSoftWrapFromPartiallySelectedFirstRow() {
         val selection = selectRows("❯ git checkout feat/term", "inal-copy-oneline", columns = 24)
             .copy(startHandle = TerminalCellPosition(0, 2))
 
-        val command = "git checkout feat/terminal-copy-oneline"
-        assertEquals(command, extractSelectedText(selection))
-        assertEquals(command, extractSelectedText(selection, singleLine = true))
+        assertEquals("git checkout feat/term\ninal-copy-oneline", extractSelectedText(selection))
+        assertEquals("git checkout feat/terminal-copy-oneline", extractSelectedText(selection, singleLine = true))
+    }
+
+    @Test
+    fun copyAsOneLineJoinsSoftWrapAfterBackslash() {
+        val selection = selectRows("echo a\\", " b", columns = 7)
+
+        assertEquals("echo a\\ b", extractSelectedText(selection, singleLine = true))
+    }
+
+    @Test
+    fun copyAsOneLineUsesSpaceAtRowBoundaryWithTrailingBlanks() {
+        val selection = selectRows("git    ", "status ", columns = 7)
+
+        assertEquals("git\nstatus", extractSelectedText(selection))
+        assertEquals("git status", extractSelectedText(selection, singleLine = true))
     }
 
     @Test
@@ -138,7 +162,7 @@ class TerminalSelectionTest {
         val viewport = FrozenTerminalViewport(listOf(firstRow, asciiRow(".txt")), columns = 6, rows = 2)
         val selection = TerminalSelectionState(viewport, TerminalCellPosition(0, 0), TerminalCellPosition(1, 3))
 
-        assertEquals("cat 測.txt", extractSelectedText(selection))
+        assertEquals("cat 測\n.txt", extractSelectedText(selection))
         assertEquals("cat 測.txt", extractSelectedText(selection, singleLine = true))
     }
 
@@ -153,6 +177,21 @@ class TerminalSelectionTest {
 
         assertEquals(
             "git fetch origin \\\n  && git switch feat/terminal-copy-oneline && git status --short",
+            extractSelectedText(selection, singleLine = true)
+        )
+    }
+
+    @Test
+    fun copyAsOneLineNormalizesClaudeShellContinuationIndentation() {
+        val selection = selectRows(
+            "⏺  printf '%s' \\",
+            "     • literal bullet \\",
+            "       tail",
+            columns = 28
+        )
+
+        assertEquals(
+            "printf '%s' \\\n• literal bullet \\\ntail",
             extractSelectedText(selection, singleLine = true)
         )
     }
@@ -177,10 +216,10 @@ class TerminalSelectionTest {
     }
 
     @Test
-    fun screenCopyAlsoJoinsSoftWrapAndPreservesHardBreak() {
+    fun onlyScreenCopyAsOneLineJoinsSoftWrap() {
         val grid = listOf(asciiRow("git checkou"), asciiRow("t main"), asciiRow("git status"))
 
-        assertEquals("git checkout main\ngit status", extractScreenText(grid, columns = 11, singleLine = false))
+        assertEquals("git checkou\nt main\ngit status", extractScreenText(grid, columns = 11, singleLine = false))
         assertEquals("git checkout main git status", extractScreenText(grid, columns = 11, singleLine = true))
     }
 

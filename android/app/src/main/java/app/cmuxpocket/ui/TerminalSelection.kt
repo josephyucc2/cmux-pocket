@@ -114,8 +114,8 @@ fun selectedColumnRange(selection: TerminalSelectionState, row: Int): IntRange? 
 fun extractSelectedText(selection: TerminalSelectionState, singleLine: Boolean = false): String {
     val (start, end) = selection.normalizedBounds()
     val viewport = selection.viewport
-    val rows = (start.row..end.row).map { row ->
-        val range = checkNotNull(selectedColumnRange(selection, row))
+    val rows = (start.row..end.row).mapNotNull { row ->
+        val range = selectedColumnRange(selection, row) ?: return@mapNotNull null
         extractCopyRow(viewport.grid, viewport.columns, row, range)
     }
     return formatCopyRows(rows, singleLine)
@@ -160,35 +160,56 @@ private fun extractCopyRow(
     return CopyRow(text.toString().trimEnd(), range.last == columns - 1 && contentEnd == columns)
 }
 
-private val claudeCopyPrefix = Regex("""^([ \t]*)(?:[│┃║⎿][ \t]?|[⏺●•][ \t]{1,2})""")
+private val claudeCopyPrefix = Regex("""^([ \t]*)([│┃║⎿][ \t]?|[⏺●•][ \t]{1,2})""")
 
 // Skip quoted strings, escaped characters, and here-strings before looking for a heredoc operator.
 private val shellCopyToken = Regex("""'[^']*'|"(?:[^"\\]|\\.)*"|\\.|<<<|(<<-?[ \t]*[^\s<>=&|;()])""")
 
+private data class CopyLine(val text: String, val continuesShell: Boolean)
+
 private fun formatCopyRows(rows: List<CopyRow>, singleLine: Boolean): String {
-    val logicalText = buildString {
+    if (!singleLine) return rows.joinToString("\n") { it.text }
+    if (rows.isEmpty()) return ""
+
+    val prefixes = rows.map { claudeCopyPrefix.find(it.text) }
+    val firstMarker = prefixes.first()?.groupValues?.get(2)?.first()
+    val sharedPrefix = firstMarker != null && prefixes.all { it?.groupValues?.get(2)?.first() == firstMarker }
+    val claudeShellCommand = firstMarker == '⏺' &&
+        rows.dropLast(1).firstOrNull { !it.fillsWidth }?.text?.endsWith('\\') == true
+
+    val lines = buildList {
+        val text = StringBuilder()
         rows.forEachIndexed { index, row ->
-            val text = if (singleLine) row.text.replaceFirst(claudeCopyPrefix, "$1") else row.text
-            append(text)
-            if (index < rows.lastIndex && (!row.fillsWidth || singleLine && text.endsWith('\\'))) {
-                append('\n')
+            val prefix = prefixes[index]
+            if (prefix != null && (sharedPrefix || index == 0 && claudeShellCommand)) {
+                text.append(prefix.groupValues[1])
+                text.append(row.text.substring(prefix.range.last + 1))
+            } else {
+                text.append(row.text)
+            }
+            if (!row.fillsWidth || index == rows.lastIndex) {
+                add(CopyLine(text.toString(), !row.fillsWidth && row.text.endsWith('\\')))
+                text.clear()
             }
         }
-    }
-    if (!singleLine) return logicalText
+    }.dropWhile { it.text.isBlank() }.dropLastWhile { it.text.isBlank() }
 
-    val dedented = logicalText.trimIndent().trim()
+    val indent = lines.filter { it.text.isNotBlank() }.minOfOrNull {
+        it.text.indexOfFirst { char -> !char.isWhitespace() }
+    } ?: return ""
+    val dedented = lines.joinToString("\n") { it.text.drop(indent) }.trim()
     if (shellCopyToken.findAll(dedented).any { it.groups[1] != null }) return dedented
 
     return buildString {
-        dedented.lineSequence().forEach { line ->
+        lines.forEach { (text, continuesShell) ->
+            val line = text.drop(indent)
             if (lastOrNull() == '\n') {
-                append(line)
+                append(if (claudeShellCommand) line.trimStart() else line)
             } else if (line.isNotBlank()) {
                 if (isNotEmpty()) append(' ')
                 append(line.trimStart())
             }
-            if (line.endsWith('\\') || line.isBlank() && lastOrNull() == '\n') append('\n')
+            if (continuesShell || line.isBlank() && lastOrNull() == '\n') append('\n')
         }
     }.trim()
 }
