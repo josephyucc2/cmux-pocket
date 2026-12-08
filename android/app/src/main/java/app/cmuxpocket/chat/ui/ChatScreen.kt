@@ -260,6 +260,7 @@ private fun MessageList(
     val reversed = remember(state.rows) { state.rows.asReversed() }
     val finished = remember(state.rows, state.status) { finishedReplyKeys(state.rows, state.status) }
     val footers = remember(state.rows) { replyFooterKeys(state.rows) }
+    val last = state.rows.lastOrNull()?.key
     val behindKeyboard = Modifier.layout { measurable, constraints ->
         val list = measurable.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight + ime.getBottom(density)))
         layout(constraints.maxWidth, constraints.maxHeight) { list.place(0, 0) }
