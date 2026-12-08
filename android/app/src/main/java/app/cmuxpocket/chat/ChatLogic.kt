@@ -184,6 +184,12 @@ fun toolLabel(tool: ChatTool): String {
     }
 }
 
+const val PROMPT_BODY_LINES = 12
+
+/** A permission card whose body is folded must be expanded (read in full) before its options can be chosen. */
+fun promptAnswerable(body: String, expanded: Boolean): Boolean =
+    expanded || body.lines().size <= PROMPT_BODY_LINES
+
 fun composeMessage(text: String, paths: List<String>): String =
     (listOfNotNull(text.trimEnd().takeIf { it.isNotBlank() }) + paths).joinToString("\n")
 

@@ -20,6 +20,7 @@
     <string name="chat_tools_count">執行了 %1$d 個工具</string>
     <string name="chat_input_more">顯示其餘 %1$d 行</string>
     <string name="chat_input_less">收合</string>
+    <string name="chat_choice_expand_first">先展開看完整內容</string>
     <string name="chat_result">結果</string>
     <string name="chat_output_full">看完整輸出（%1$d 行）</string>
     <string name="chat_output_less">收合輸出</string>

@@ -2,7 +2,8 @@
 
 use serde_json::{json, Value};
 
-const MAX_LABEL_CHARS: usize = 200;
+// Full label is kept; the cap only guards against a runaway screen.
+const MAX_LABEL_CHARS: usize = 2000;
 const CHECKBOXES: &[&str] = &["[ ]", "[x]", "[X]", "[✔]", "[✓]", "☐", "☑", "☒"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -550,8 +551,16 @@ mod tests {
     }
 
     #[test]
+    fn long_label_is_kept_whole() {
+        let long = format!("{} end", "word ".repeat(100));
+        let screen = format!("{}\n Q?\n ❯ 1. {}\n   2. No", "─".repeat(600), long.trim());
+        let p = state(&screen).prompt.unwrap();
+        assert_eq!(p.options[0].1, long.trim());
+    }
+
+    #[test]
     fn long_label_is_capped() {
-        let screen = format!("{}\n Q?\n ❯ 1. {}\n   2. No", "─".repeat(600), "a".repeat(500));
+        let screen = format!("{}\n Q?\n ❯ 1. {}\n   2. No", "─".repeat(3000), "a".repeat(2500));
         let p = state(&screen).prompt.unwrap();
         assert_eq!(p.options[0].1.chars().count(), MAX_LABEL_CHARS);
     }

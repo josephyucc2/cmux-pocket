@@ -18,6 +18,14 @@ class ChatLogicTest {
     private fun result(id: String, forTool: String, ok: Boolean = true, t: String = "out") =
         ChatItem(id, "tool_result", toolId = "t-$forTool", ok = ok, text = t, lines = 1)
 
+    @Test fun foldedPromptCannotBeAnswered() {
+        val long = (1..PROMPT_BODY_LINES + 1).joinToString("\n") { "line $it" }
+        assertFalse(promptAnswerable(long, expanded = false))
+        assertTrue(promptAnswerable(long, expanded = true))
+        assertTrue(promptAnswerable((1..PROMPT_BODY_LINES).joinToString("\n"), expanded = false))
+        assertTrue(promptAnswerable("", expanded = false))
+    }
+
     @Test fun mergeDedupesAndKeepsOrder() {
         val cur = listOf(user("a", "1"), text("b", "2"))
         val out = mergeChatItems(cur, listOf(text("b", "2x"), text("c", "3")), reset = false)

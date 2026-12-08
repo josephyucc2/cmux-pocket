@@ -50,6 +50,8 @@ import app.cmuxpocket.chat.ChatRow
 import app.cmuxpocket.chat.ChatTool
 import app.cmuxpocket.chat.ChatToolState
 import app.cmuxpocket.chat.ChatUiState
+import app.cmuxpocket.chat.PROMPT_BODY_LINES
+import app.cmuxpocket.chat.promptAnswerable
 import app.cmuxpocket.chat.toolLabel
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import kotlinx.coroutines.flow.filter
@@ -297,7 +299,6 @@ private fun ToolsBlock(row: ChatRow.Tools, expanded: SnapshotStateMap<String, Bo
 }
 
 private const val INPUT_PREVIEW_LINES = 6
-private const val PROMPT_BODY_LINES = 12
 
 @Composable
 private fun ToolLine(tool: ChatTool, expanded: SnapshotStateMap<String, Boolean>, modifier: Modifier = Modifier) {
@@ -414,13 +415,19 @@ private fun ChoiceCard(
                     }
                 }
             }
+            // Keyed by promptId, so a new prompt starts folded (and locked) again.
+            val readable = promptAnswerable(prompt.body, expanded["prompt:${prompt.promptId}"] == true)
+            val enabled = readable && !state.answering
+            if (!readable) {
+                Text(stringResource(R.string.chat_choice_expand_first), color = ChatColors.waitInk, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            }
             prompt.options.forEachIndexed { i, opt ->
                 val primary = i == 0
                 Box(
-                    Modifier.padding(top = 8.dp).alpha(if (state.answering) 0.4f else 1f).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.padding(top = 8.dp).alpha(if (enabled) 1f else 0.4f).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                         .background(if (primary) ChatColors.amber else Color0)
                         .border(1.dp, if (primary) ChatColors.amber else ChatColors.waitLine, RoundedCornerShape(12.dp))
-                        .clickable(enabled = !state.answering, role = Role.Button) { actions.answer(opt) }
+                        .clickable(enabled = enabled, role = Role.Button) { actions.answer(opt) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     Alignment.Center,
                 ) {
