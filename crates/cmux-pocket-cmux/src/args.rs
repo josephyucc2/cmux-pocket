@@ -143,6 +143,7 @@ pub fn send_input_args(
             "\u{001b}[B" => Some("down"),
             "\u{001b}[C" => Some("right"),
             "\u{001b}[D" => Some("left"),
+            "\u{001b}[Z" => Some("shift+tab"),
             "\u{0003}" => Some("ctrl-c"),
             "\u{0004}" => Some("ctrl-d"),
             "\u{007f}" | "\u{0008}" => Some("backspace"),

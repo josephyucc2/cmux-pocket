@@ -8,12 +8,14 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 use crate::chat::files::{self, MAX_UPLOAD_BYTES};
-use crate::chat::{self, menu};
+use crate::chat::{self, menu, mode};
 use crate::dispatch::DispatchContext;
 use crate::error::GatewayError;
 
 /// Screen lines read when looking for a menu.
 const SCREEN_LINES: usize = 120;
+/// `chat.mode.set`: the session's Shift+Tab cycle does not have that mode.
+const CODE_MODE_UNSUPPORTED: i32 = -32041;
 
 async fn fail(
     ctx: &DispatchContext<'_>,
@@ -80,6 +82,31 @@ pub(crate) async fn dispatch(
             Err(e) => backend_fail(ctx, id_val, e).await,
         },
         "chat.answer" => answer(ctx, id_val, surface_id, params).await,
+        "chat.mode.get" => match mode::get_mode(ctx.backend, surface_id).await {
+            Ok(state) => ok(ctx, id_val, json!({"mode": state.map(|s| s.mode)})).await,
+            Err(e) => backend_fail(ctx, id_val, e).await,
+        },
+        "chat.mode.set" => {
+            let (session, id, backend) = (ctx.session.clone(), id_val.clone(), ctx.backend.clone());
+            let (surface_id, target) = (surface_id.to_string(), text("mode").unwrap_or("").to_string());
+            // The reader loop awaits dispatch inline; a slow cycle must not block terminal input.
+            tokio::spawn(async move {
+                let (code, message) = match mode::set_mode(&backend, &surface_id, &target).await {
+                    Ok(mode) => {
+                        let _ = session.send_json(json!({"id": id, "result": {"mode": mode}})).await;
+                        return;
+                    }
+                    Err(mode::SetModeError::Invalid) => {
+                        (CODE_INVALID_PARAMS, "mode must be manual, accept_edits, plan or auto".to_string())
+                    }
+                    Err(mode::SetModeError::Unsupported) => (CODE_MODE_UNSUPPORTED, "這個 session 不支援這個模式".to_string()),
+                    Err(mode::SetModeError::Refused(m)) => (CODE_BACKEND_UNAVAILABLE, m.to_string()),
+                    Err(mode::SetModeError::Backend(e)) => (CODE_BACKEND_UNAVAILABLE, format!("cmux unavailable: {e}")),
+                };
+                let _ = session.send_json(json!({"id": id, "error": {"code": code, "message": message}})).await;
+            });
+            Ok(())
+        }
         "file.read" => read_file(ctx, id_val, surface_id, params).await,
         "chat.image" => read_image(ctx, id_val, surface_id, params).await,
         _ => super::send_unknown_method(ctx, id_val, method).await,

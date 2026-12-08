@@ -2,6 +2,7 @@
 
 pub mod files;
 pub mod menu;
+pub mod mode;
 pub mod transcript;
 
 use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, CmuxError};
@@ -72,9 +73,13 @@ pub async fn lookup_session(
 }
 
 fn payload(surface_id: &str, session_id: Option<&str>, out: &ReadOut) -> Value {
+    let (model, effort) = out.model.clone().unzip();
     json!({
         "surface_id": surface_id,
         "session_id": session_id,
+        // Null when this read holds no assistant message: the phone keeps what it has.
+        "model": model,
+        "effort": effort.flatten(),
         "items": out.items,
         "cursor": session_id.map(|s| format!("{s}:{}:{}", out.file_id, out.offset)),
         "reset": out.reset,

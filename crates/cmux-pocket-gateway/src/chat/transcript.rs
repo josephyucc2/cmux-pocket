@@ -373,6 +373,8 @@ pub struct ReadOut {
     pub reset: bool,
     /// Inode of the file that was read (0 when missing), to notice replacement.
     pub file_id: u64,
+    /// (model id, effort) of the newest assistant message in this read.
+    pub model: Option<(String, Option<String>)>,
 }
 
 /// Where a previous read stopped: the file it read and the byte offset.
@@ -405,6 +407,20 @@ fn parse_buffer(buf: &[u8], base: u64, skip_first_partial: bool) -> (Vec<Value>,
         pos = end + 1;
     }
     (attach_image_sources(items), base + last_nl as u64 + 1)
+}
+
+/// Model and effort of the newest main-thread reply; broken or partial lines are skipped.
+fn last_model(buf: &[u8]) -> Option<(String, Option<String>)> {
+    buf.rsplit(|b| *b == b'\n').find_map(|line| {
+        let line = std::str::from_utf8(line).ok().filter(|l| l.contains("\"assistant\""))?;
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v["type"] != "assistant" || flag(&v, "isSidechain") {
+            return None;
+        }
+        // API errors are written as assistant messages from the model "<synthetic>".
+        let model = v["message"]["model"].as_str().filter(|m| !m.starts_with('<'))?;
+        Some((model.to_string(), v["effort"].as_str().map(str::to_string)))
+    })
 }
 
 /// Internal marker kind: a `[Image: source: ..]` line, merged into the prompt before it.
@@ -520,6 +536,7 @@ fn read_tail(file: &mut File, len: u64) -> io::Result<ReadOut> {
                 offset,
                 reset: true,
                 file_id: 0,
+                model: last_model(&buf),
             });
         }
         window = WIDE_TAIL_BYTES;
@@ -581,6 +598,7 @@ fn read_increment(file: &mut File, off: u64, len: u64) -> io::Result<Option<Read
         offset,
         reset: false,
         file_id: 0,
+        model: last_model(&buf[..(offset - off) as usize]),
     }))
 }
 
@@ -595,6 +613,22 @@ mod tests {
 
     fn user(uuid: &str, content: Value) -> Value {
         json!({"type":"user","uuid":uuid,"message":{"role":"user","content":content}})
+    }
+
+    #[test]
+    fn model_comes_from_the_newest_main_thread_reply() {
+        let reply = |model: &str, side: bool| line(json!({"type":"assistant","isSidechain":side,"effort":"high","message":{"model":model,"content":[]}}));
+        let buf = [
+            reply("claude-haiku-5-5", false),
+            reply("claude-opus-5-5", false),
+            reply("claude-sonnet-5-5", true),
+            reply("<synthetic>", false),
+            line(user("u", json!("assistant"))),
+            "{\"type\":\"assistant\",".into(),
+        ]
+        .concat();
+        assert_eq!(last_model(buf.as_bytes()), Some(("claude-opus-5-5".into(), Some("high".into()))));
+        assert_eq!(last_model(b""), None);
     }
 
     fn kinds(items: &[Value]) -> Vec<&str> {

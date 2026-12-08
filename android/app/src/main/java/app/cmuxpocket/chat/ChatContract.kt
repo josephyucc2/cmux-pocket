@@ -98,6 +98,13 @@ data class ChatUiState(
     val canSendNow: Boolean = false,
     /** "Send now" was pressed and the queue has not been taken yet. */
     val sendingNow: Boolean = false,
+    /** Model id and effort of Claude's newest reply; null before the first one. */
+    val model: String? = null,
+    val effort: String? = null,
+    /** Gateway name of the permission mode (see [PermissionMode]); null when it could not be read. */
+    val mode: String? = null,
+    /** Modes this session turned out not to offer. */
+    val unsupportedModes: Set<String> = emptySet(),
     /** One-shot message for a toast; clear with [ChatActions.consumeError]. */
     val error: String? = null,
 ) {
@@ -105,6 +112,8 @@ data class ChatUiState(
         get() = !awaitingChoice && !sending && (draft.isNotBlank() || attachments.isNotEmpty()) &&
             attachments.all { it.remotePath != null }
 }
+
+enum class PermissionMode(val wire: String) { MANUAL("manual"), ACCEPT_EDITS("accept_edits"), PLAN("plan"), AUTO("auto") }
 
 /** Everything the chat screens may ask for. Drafts and attachments are kept per surface. */
 interface ChatActions {
@@ -119,6 +128,9 @@ interface ChatActions {
     fun attach(name: String, uri: Uri)
     fun removeAttachment(id: String)
     fun consumeError()
+    /** Reads the permission mode off the terminal into [ChatUiState.mode]. */
+    fun refreshMode()
+    fun setMode(mode: PermissionMode)
     /** Reads a file from the Mac; null when it is missing, refused or the connection failed.
      *  [maxPx] asks the gateway for a JPEG thumbnail (old gateways ignore it and send the original). */
     suspend fun readFile(path: String, maxPx: Int? = null): ByteArray?

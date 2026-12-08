@@ -280,3 +280,87 @@ async fn file_read_and_chunked_upload() {
     .await;
     assert_eq!(junk["error"]["code"], -32602);
 }
+
+fn mode_screen(hint: &str) -> String {
+    let rule = "─".repeat(60);
+    format!("● Done.\n\n{rule}\n❯ \n{rule}\n  {hint}")
+}
+
+#[tokio::test]
+async fn mode_set_cycles_until_the_target_and_stops_after_one_lap() {
+    let (backend, dir, _) = setup("mode");
+    let port = start(backend.clone(), dir.join("uploads")).await;
+    let (mut ws, _) = connect(port).await;
+    // This session's cycle has no auto mode.
+    let cycle = ["⏵⏵ accept edits on (shift+tab to cycle)", "⏸ plan mode on (shift+tab to cycle)", "⏸ manual mode on · ? for shortcuts"];
+    let reset = || {
+        backend.set_screen_text(SURFACE, &mode_screen(cycle[2]));
+        backend.set_shift_tab_screens(cycle.iter().map(|h| mode_screen(h)).collect());
+    };
+    reset();
+    let got = rpc(&mut ws, "chat.mode.get", json!({"surface_id": SURFACE})).await;
+    assert_eq!(got["result"]["mode"], "manual");
+    let set = rpc(&mut ws, "chat.mode.set", json!({"surface_id": SURFACE, "mode": "plan"})).await;
+    assert_eq!(set["result"]["mode"], "plan");
+    assert_eq!(backend.sent_inputs().len(), 2);
+
+    reset();
+    let lap = rpc(&mut ws, "chat.mode.set", json!({"surface_id": SURFACE, "mode": "auto"})).await;
+    assert_eq!(lap["error"]["code"], -32041);
+    assert_eq!(backend.sent_inputs().len(), 5, "one lap back to manual");
+
+    // A dialog opened by the key press ends the cycle: Shift+Tab would answer it.
+    reset();
+    backend.set_shift_tab_screens(vec![MENU.to_string()]);
+    let dialog = rpc(&mut ws, "chat.mode.set", json!({"surface_id": SURFACE, "mode": "plan"})).await;
+    assert!(dialog["error"]["message"].is_string());
+    assert_eq!(backend.sent_inputs().len(), 6);
+
+    // Never pressed in a menu, while Claude works, or for an unknown mode.
+    for (screen, mode) in [
+        (MENU.to_string(), "plan"),
+        (mode_screen("⏸ manual mode on · esc to interrupt"), "plan"),
+        (mode_screen(cycle[2]), "bypass"),
+    ] {
+        backend.set_screen_text(SURFACE, &screen);
+        let r = rpc(&mut ws, "chat.mode.set", json!({"surface_id": SURFACE, "mode": mode})).await;
+        assert!(r["error"].is_object(), "{r}");
+    }
+    assert_eq!(backend.sent_inputs().len(), 6);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn mode_set_does_not_block_the_connection_and_runs_once_per_surface() {
+    let (backend, dir, _) = setup("modebusy");
+    // Own surface: the in-flight set is process-wide and tests run in parallel.
+    const BUSY: &str = "surf-busy";
+    backend.set_screen_text(BUSY, &mode_screen("⏸ manual mode on"));
+    let port = start(backend.clone(), dir.join("uploads")).await;
+    let (mut ws, _) = connect(port).await;
+    // No Shift+Tab screens: the first request waits about 2 s for a mode change that never comes.
+    for id in ["slow", "second", "other"] {
+        let (method, params) = match id {
+            "other" => ("chat.mode.get", json!({"surface_id": BUSY})),
+            _ => ("chat.mode.set", json!({"surface_id": BUSY, "mode": "plan"})),
+        };
+        ws.send(Message::Text(json!({"id": id, "method": method, "params": params}).to_string())).await.unwrap();
+    }
+    let mut replies = Vec::new();
+    while replies.len() < 3 {
+        let v = next_json(&mut ws).await;
+        if v["id"].is_string() {
+            replies.push(v);
+        }
+    }
+    assert_eq!(replies[2]["id"], "slow", "the others are answered while it runs: {replies:?}");
+    let second = replies.iter().find(|r| r["id"] == "second").unwrap();
+    assert_eq!(second["error"]["message"], "正在切換中");
+    assert_eq!(backend.sent_inputs().len(), 1);
+
+    // Released afterwards.
+    backend.set_shift_tab_screens(vec![mode_screen("⏸ plan mode on")]);
+    let again = rpc(&mut ws, "chat.mode.set", json!({"surface_id": BUSY, "mode": "plan"})).await;
+    assert_eq!(again["result"]["mode"], "plan");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

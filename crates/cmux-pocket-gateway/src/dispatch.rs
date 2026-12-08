@@ -101,7 +101,8 @@ pub async fn dispatch_rpc<'a>(
             viewport::dispatch(&ctx, &id_val, &params).await
         }
 
-        "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer" | "file.read" | "chat.image"
+        "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer"
+        | "chat.mode.get" | "chat.mode.set" | "file.read" | "chat.image"
         | "file.upload" => chat::dispatch(&ctx, &id_val, method, &params).await,
 
         "mobile.client.visibility" | "diagnostics.stats" => {

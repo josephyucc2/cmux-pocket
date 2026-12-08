@@ -3,6 +3,11 @@ package app.cmuxpocket.chat
 import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import app.cmuxpocket.ui.agentStatus
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 private val KNOWN_KINDS = setOf("user", "text", "thinking", "tool", "tool_result")
 
@@ -270,3 +275,33 @@ fun composeMessage(text: String, paths: List<String>): String =
 
 fun defaultChatMode(surface: SurfaceInfo): Boolean = surface.agentKind == "claude" &&
     surface.agentStatus() in setOf(SurfaceAgentStatus.WORKING, SurfaceAgentStatus.NEEDS_INPUT, SurfaceAgentStatus.IDLE)
+
+/** Gateway error code: the session's Shift+Tab cycle does not have the requested mode. */
+const val MODE_UNSUPPORTED = -32041
+
+/** Code and message of a Gateway error; CmuxWebSocketClient throws it as "RPC Error: {json}". */
+fun rpcError(e: Exception): Pair<Int?, String?> = runCatching {
+    val o = Json.parseToJsonElement(e.message.orEmpty().substringAfter("RPC Error: ")).jsonObject
+    o["code"]?.jsonPrimitive?.intOrNull to o["message"]?.jsonPrimitive?.contentOrNull
+}.getOrDefault(null to null)
+
+private val MODEL_RE = Regex("^claude-(?:([a-z]+)-(\\d+)(?:-(\\d{1,2}))?|(\\d+)(?:-(\\d{1,2}))?-([a-z]+))(?:-\\d{8})?(?:\\[.*])?$")
+
+/** `claude-opus-5-5` -> `Opus 5.5`, also the old `claude-3-5-sonnet-20241022` order; unknown ids stay as they are. */
+fun modelLabel(id: String): String {
+    val g = MODEL_RE.find(id)?.groupValues ?: return id
+    val (name, major, minor) = if (g[1].isNotEmpty()) Triple(g[1], g[2], g[3]) else Triple(g[6], g[4], g[5])
+    return name.replaceFirstChar { it.uppercase() } + " " + major + if (minor.isEmpty()) "" else ".$minor"
+}
+
+/** One-line pill when idle and empty, card with the model row otherwise. */
+fun composerExpanded(focused: Boolean, text: String, attachments: Int): Boolean = focused || text.isNotEmpty() || attachments > 0
+
+enum class ComposerButtons { SEND, STOP, STOP_AND_SEND }
+
+/** While Claude works the send button is the stop button; once there is something to queue, both are needed. */
+fun composerButtons(working: Boolean, text: String, attachments: Int): ComposerButtons = when {
+    !working -> ComposerButtons.SEND
+    text.isBlank() && attachments == 0 -> ComposerButtons.STOP
+    else -> ComposerButtons.STOP_AND_SEND
+}

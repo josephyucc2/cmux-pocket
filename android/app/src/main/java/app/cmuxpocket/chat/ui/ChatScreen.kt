@@ -1,10 +1,9 @@
 package app.cmuxpocket.chat.ui
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +15,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -26,9 +26,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.DataUsage
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -40,9 +39,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -53,6 +56,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.sp
@@ -69,6 +75,7 @@ import app.cmuxpocket.chat.replyFooterKeys
 import app.cmuxpocket.chat.toolLabel
 import app.cmuxpocket.chat.toolTextTruncated
 import app.cmuxpocket.ui.SurfaceAgentStatus
+import kotlinx.coroutines.launch
 
 /** "Chat | Terminal" switch; each half is a 48dp-high touch target around the 36dp visual. */
 @Composable
@@ -113,33 +120,38 @@ private fun ChatTopBar(
         status == SurfaceAgentStatus.DEAD -> R.string.chat_status_dead to ChatColors.ink2
         else -> R.string.chat_status_unknown to ChatColors.ink2
     }
-    val pulse = if (connected && status == SurfaceAgentStatus.WORKING) {
-        rememberInfiniteTransition(label = "dot").animateFloat(
-            1f, 0.35f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "dotAlpha",
-        ).value
-    } else 1f
-    Column(Modifier.fillMaxWidth().statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenDrawer),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.Menu, stringResource(R.string.chat_open_sessions), tint = ChatColors.ink2, modifier = Modifier.size(20.dp)) }
-            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                Text(
-                    title, color = ChatColors.ink, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold,
-                    fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).alpha(pulse).background(color, CircleShape))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(label), color = color, fontSize = 13.sp, maxLines = 1)
-                }
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenDrawer), Alignment.Center) {
+            Icon(ChatIcons.Menu, stringResource(R.string.chat_open_sessions), tint = ChatColors.ink2, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                title, color = ChatColors.ink, fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(stringResource(label), color = color, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
+        }
+        // Always takes its space, so the title does not shift when Claude starts or stops.
+        Box(Modifier.width(44.dp), Alignment.Center) {
+            if (connected && status == SurfaceAgentStatus.WORKING) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = ChatColors.blue, trackColor = ChatColors.composerLine, strokeWidth = 2.dp)
             }
-            if (onOpenUsage != null) Box(
-                Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenUsage),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.DataUsage, stringResource(R.string.usage_open), tint = ChatColors.ink2, modifier = Modifier.size(20.dp)) }
-            ModeSwitch(chatSelected = true, onSelect = { if (!it) onShowTerminal() })
+        }
+        Box {
+            Box(Modifier.size(48.dp).clickable(role = Role.Button) { menu = true }, Alignment.Center) {
+                Icon(ChatIcons.More, stringResource(R.string.chat_more), tint = ChatColors.ink2, modifier = Modifier.size(22.dp))
+            }
+            DropdownMenu(menu, { menu = false }, Modifier.background(ChatColors.chip)) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_open_terminal), color = ChatColors.ink, fontSize = 15.sp) },
+                    onClick = { menu = false; onShowTerminal() },
+                )
+                if (onOpenUsage != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.usage_open), color = ChatColors.ink, fontSize = 15.sp) },
+                    onClick = { menu = false; onOpenUsage() },
+                )
+            }
         }
     }
 }
@@ -166,9 +178,13 @@ fun ChatScreen(
         }
     }
 
+    val listState = key(state.surfaceId) { rememberLazyListState() }
+    val scope = rememberCoroutineScope()
+    var composerPx by remember { mutableIntStateOf(0) }
+
     BoxWithConstraints(modifier.fillMaxSize().background(ChatColors.bg)) {
         val maxCardHeight = maxHeight * 0.6f
-        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize()) {
             ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage)
             if (state.awaitingChoice) ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight))
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -182,11 +198,31 @@ fun ChatScreen(
                         }
                     }
                     state.loading && state.rows.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Spinner(32) }
-                    else -> MessageList(state, actions, expanded) { preview = it }
+                    else -> {
+                        MessageList(state, actions, expanded, listState, { composerPx }) { preview = it }
+                        Box(Modifier.fillMaxWidth().height(12.dp).background(Brush.verticalGradient(listOf(ChatColors.bg, Color0))))
+                    }
                 }
             }
-            ChatComposer(state, actions, Modifier.padding(bottom = 8.dp))
         }
+        // Messages scroll under the composer and fade out towards the bottom edge.
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .height(with(LocalDensity.current) { composerPx.toDp() } + 28.dp)
+                .background(Brush.verticalGradient(listOf(Color0, ChatColors.bg.copy(alpha = 0.8f)))),
+        )
+        val away by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+        AnimatedVisibility(
+            away && state.rows.isNotEmpty(), Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -composerPx - 13.dp.roundToPx()) },
+            enter = fadeIn(tween(150)), exit = fadeOut(tween(150)),
+        ) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { scope.launch { listState.animateScrollToItem(0) } }
+                    .padding(4.dp).background(ChatColors.composer, CircleShape).border(1.dp, ChatColors.composerLine, CircleShape),
+                Alignment.Center,
+            ) { Icon(ChatIcons.Down, stringResource(R.string.chat_to_bottom), tint = ChatColors.ink, modifier = Modifier.size(16.dp)) }
+        }
+        ChatComposer(state, actions, Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }.navigationBarsPadding())
         preview?.let { ChatPreviewOverlay(it, actions) { preview = null } }
     }
 }
@@ -196,13 +232,39 @@ private fun MessageList(
     state: ChatUiState,
     actions: ChatActions,
     expanded: SnapshotStateMap<String, Boolean>,
+    listState: LazyListState,
+    composerPx: () -> Int,
     onPreview: (ChatPreview) -> Unit,
 ) {
-    val listState = key(state.surfaceId) { rememberLazyListState() }
+    // The list reaches behind the composer and the keyboard; both only count as bottom padding. At the bottom the
+    // messages follow that padding, scrolled up they stay where they are (as in the Claude app).
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val covered = { composerPx() + ime.getBottom(density) }
+    var bottomPx by remember { mutableIntStateOf(covered()) }
+    LaunchedEffect(listState) {
+        snapshotFlow(covered).collect {
+            val grown = it - bottomPx
+            bottomPx = it
+            if (listState.firstVisibleItemIndex > 0) listState.dispatchRawDelta(grown.toFloat())
+        }
+    }
+    val padding = remember(density) {
+        object : PaddingValues {
+            override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 0.dp
+            override fun calculateRightPadding(layoutDirection: LayoutDirection) = 0.dp
+            override fun calculateTopPadding() = 8.dp
+            override fun calculateBottomPadding() = with(density) { bottomPx.toDp() }
+        }
+    }
     val reversed = remember(state.rows) { state.rows.asReversed() }
     val finished = remember(state.rows, state.status) { finishedReplyKeys(state.rows, state.status) }
     val footers = remember(state.rows) { replyFooterKeys(state.rows) }
-    LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = PaddingValues(top = 8.dp)) {
+    val behindKeyboard = Modifier.layout { measurable, constraints ->
+        val list = measurable.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight + ime.getBottom(density)))
+        layout(constraints.maxWidth, constraints.maxHeight) { list.place(0, 0) }
+    }
+    LazyColumn(behindKeyboard, state = listState, reverseLayout = true, contentPadding = padding) {
         // The list holds on to its first visible key. While that is this fixed item, new messages are laid out
         // above it, so the bottom is followed in the same frame and no scroll call can interrupt the user's drag.
         item(key = "bottom") { Spacer(Modifier.height(8.dp)) }
