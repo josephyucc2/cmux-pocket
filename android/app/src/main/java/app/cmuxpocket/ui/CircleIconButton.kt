@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -29,20 +30,21 @@ fun CircleIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
+    background: Color = CmuxTheme.colors.controlBg,
+    tint: Color = CmuxTheme.colors.onContainer,
 ) {
-    val theme = CmuxTheme.colors
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(theme.controlBg)
+            .background(background)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = theme.onContainer,
+            tint = tint,
             modifier = Modifier.size((size * 0.45f).coerceIn(14.dp, 20.dp))
         )
     }
