@@ -60,8 +60,10 @@ fun SessionSurfaceDrawer(
 ) {
     val theme = CmuxTheme.colors
 
+    // Open fully expanded: the half-height state hid most workspaces behind a second drag.
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = theme.containerBg,
         contentColor = theme.onContainer,
         scrimColor = theme.scrim,
