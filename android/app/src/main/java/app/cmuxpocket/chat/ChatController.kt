@@ -350,6 +350,8 @@ class ChatController(
         refreshRows(s)
         scope.launch {
             delay(PENDING_TIMEOUT_MS)
+            // A long tool run keeps Claude Code's queue closed; only expire once the agent is idle.
+            while (pend in s.pending && sid == cur && status != SurfaceAgentStatus.IDLE) delay(30_000)
             if (pend in s.pending) {
                 s.pending = s.pending - pend
                 refreshRows(s)
