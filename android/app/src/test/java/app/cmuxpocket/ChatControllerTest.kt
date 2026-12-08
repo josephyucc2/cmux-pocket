@@ -297,6 +297,98 @@ class ChatControllerTest {
         assertEquals("key", f.calls.last().params["input_kind"]!!.jsonPrimitive.content)
     }
 
+    private val sendNowKeys = listOf("\u0018", "\u0013")
+
+    /** Two messages queued behind a working agent; the recorded calls start empty. */
+    private suspend fun TestScope.queueTwo(f: Fixture) {
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        for (t in listOf("one", "two")) { f.controller.setDraft(t); f.controller.send(); settle() }
+        f.calls.clear()
+    }
+
+    private fun Fixture.pendingTexts() = controller.state.value.rows.filterIsInstance<ChatRow.User>().filter { it.pending }.map { it.text }
+
+    @Test fun sendNowPressesTheChordOnceAndEndsWhenTheQueueIsTaken() = runTest {
+        val f = Fixture(this); f.standard(); queueTwo(f)
+        assertTrue(f.controller.state.value.canSendNow)
+        f.controller.sendNow(); f.controller.sendNow()
+        assertTrue(f.controller.state.value.sendingNow)
+        settle()
+        assertEquals(sendNowKeys, f.inputs())
+        assertTrue(f.calls.filter { it.method == "mobile.terminal.input" }.all { it.params["input_kind"]!!.jsonPrimitive.content == "key" })
+        f.updates.emit(history("a", userItem("u1", "one"), userItem("u2", "two"), reset = false))
+        settle()
+        val s = f.controller.state.value
+        assertFalse(s.sendingNow || s.canSendNow)
+        assertNull(s.error)
+    }
+
+    @Test fun sendNowNeverTypesWhenTheInputBoxIsNotConfirmed() = runTest {
+        val unreadable = buildJsonObject { put("prompt", JsonNull); put("input_ready", false) }
+        val cases = listOf<Pair<suspend (JsonObject) -> JsonElement, String>>(
+            Pair({ menu() }, "Claude 正在等你選擇，訊息仍在排隊中"),
+            Pair({ unreadable }, "終端現在不是輸入狀態，訊息仍在排隊中，請到終端確認"),
+            Pair({ error("down") }, "無法確認終端狀態，訊息仍在排隊中"),
+        )
+        for ((handler, message) in cases) {
+            val f = Fixture(this); f.standard(); queueTwo(f)
+            f.handlers["chat.prompt"] = handler
+            f.controller.sendNow()
+            settle()
+            assertEquals(emptyList<String>(), f.inputs())
+            assertEquals(message, f.controller.state.value.error)
+            assertEquals(listOf("one", "two"), f.pendingTexts())
+            assertFalse(f.controller.state.value.sendingNow)
+        }
+    }
+
+    @Test fun sendNowFailuresKeepTheMessagesQueued() = runTest {
+        val f = Fixture(this); f.standard(); queueTwo(f)
+        f.handlers["mobile.terminal.input"] = { error("down") }
+        f.controller.sendNow()
+        settle()
+        assertEquals("立即送出失敗，訊息仍在排隊中", f.controller.state.value.error)
+        f.controller.consumeError()
+        f.handlers["mobile.terminal.input"] = { ok }
+        f.controller.sendNow()
+        advanceTimeBy(11_000); runCurrent()
+        assertEquals("Claude 還沒收下訊息，仍在排隊中", f.controller.state.value.error)
+        assertEquals(listOf("one", "two"), f.pendingTexts())
+        assertTrue(f.controller.state.value.canSendNow)
+    }
+
+    @Test fun sendNowSkipsTheKeysWhenTheQueueWasJustTaken() = runTest {
+        val f = Fixture(this); f.standard(); queueTwo(f)
+        val gate = CompletableDeferred<Unit>()
+        f.handlers["chat.prompt"] = { gate.await(); ready }
+        f.controller.sendNow()
+        runCurrent()
+        f.updates.emit(history("a", userItem("u1", "one"), userItem("u2", "two"), reset = false))
+        runCurrent()
+        gate.complete(Unit)
+        settle()
+        assertEquals(emptyList<String>(), f.inputs())
+        assertNull(f.controller.state.value.error)
+    }
+
+    @Test fun sendNowIsOfferedOnlyForReallyQueuedMessages() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.setDraft("hi"); f.controller.send()
+        settle()
+        // Sent while idle: Claude starts on it at once and only the echo is missing.
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        assertFalse(f.controller.state.value.canSendNow)
+        advanceTimeBy(2_000); runCurrent()
+        assertTrue(f.controller.state.value.canSendNow)
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        assertFalse(f.controller.state.value.canSendNow)
+        assertFalse(canSendNow(SurfaceAgentStatus.WORKING, true, listOf(true)))
+        assertFalse(canSendNow(SurfaceAgentStatus.WORKING, false, emptyList()))
+    }
+
     @Test fun uploadSplitsIntoOneMegabyteChunks() = runTest {
         val f = Fixture(this); f.standard()
         f.handlers["file.upload"] = { buildJsonObject { put("path", "/up/x.bin"); put("size", 1) } }

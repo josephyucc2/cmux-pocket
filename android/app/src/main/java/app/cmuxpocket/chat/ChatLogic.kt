@@ -124,6 +124,10 @@ fun promptMatches(sent: String, seen: String): Boolean {
     return b.isNotEmpty() && (a.contains(b) || b.contains(a))
 }
 
+/** [queued]: per pending prompt, whether it is really waiting rather than just not echoed yet. */
+fun canSendNow(status: SurfaceAgentStatus, awaitingChoice: Boolean, queued: List<Boolean>): Boolean =
+    status == SurfaceAgentStatus.WORKING && !awaitingChoice && queued.any { it }
+
 const val CHAT_IMAGE_PREFIX = "chat-image:"
 
 /** One string for an image in the transcript: read from [ChatImageRef.path] first, else by ref. */

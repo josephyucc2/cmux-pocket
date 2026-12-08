@@ -212,6 +212,8 @@ private fun MessageList(
                 is ChatRow.User -> {
                     UserBubble(row)
                     ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
+                    // One button under the last bubble: Claude Code can only send its whole queue.
+                    if (row.pending && row.key == last && (state.canSendNow || state.sendingNow)) SendNowButton(state, actions)
                 }
                 is ChatRow.Assistant -> {
                     AssistantText(row, expanded)
@@ -287,6 +289,22 @@ private fun UserBubble(row: ChatRow.User) {
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) { Text(row.text, color = ChatColors.ink, fontSize = 15.sp, lineHeight = 23.sp) }
             if (row.pending) Text(stringResource(R.string.chat_pending), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+@Composable
+private fun SendNowButton(state: ChatUiState, actions: ChatActions) {
+    val several = state.rows.count { it is ChatRow.User && it.pending } > 1
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+        Box(
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(enabled = !state.sendingNow, role = Role.Button, onClick = actions::sendNow),
+            Alignment.CenterEnd,
+        ) {
+            Text(
+                stringResource(if (state.sendingNow) R.string.chat_sending_now else if (several) R.string.chat_send_all_now else R.string.chat_send_now),
+                color = if (state.sendingNow) ChatColors.ink2 else ChatColors.clayText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
