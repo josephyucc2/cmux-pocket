@@ -165,9 +165,13 @@ class CmuxWebSocketClient(
      * about to publish CONNECTING itself, so the UI never flashes a disconnection it did not
      * experience.
      */
+    // Locked and detached before cancelling: otherwise the cancelled socket's onFailure can still
+    // pass the identity check and publish a spurious ERROR.
+    @Synchronized
     fun discardSocket() {
-        webSocket?.cancel()
+        val old = webSocket
         releaseSocket()
+        old?.cancel()
     }
 
     /** Clears per-connection bookkeeping; the caller decides whether the socket is closed or cancelled. */

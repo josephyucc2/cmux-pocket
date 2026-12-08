@@ -62,6 +62,12 @@ class ConnectionRecoveryTest {
         }
     }
 
+    /**
+     * With an unconfined Main the status collector runs inline on the OkHttp thread, inside the
+     * client's @Synchronized setStatus; taking the same lock waits until it has left.
+     */
+    private fun awaitCollector(viewModel: TerminalViewModel) = synchronized(viewModel.wsClient) {}
+
     private fun closedPort() = java.net.ServerSocket(0).use { it.localPort }
 
     /** The collector runs only after the second failure is already in, so it sees ERROR twice in a row. */
@@ -110,7 +116,7 @@ class ConnectionRecoveryTest {
             viewModel.setChatForeground(false)
             viewModel.connect("127.0.0.1", closedPort(), "test-token")
             waitUntil("first failure") { viewModel.reconnect.value?.retryAtNanos != null }
-            Thread.sleep(20) // let the OkHttp thread leave the status collector
+            awaitCollector(viewModel)
             val first = attempt()
             app.cmuxpocket.ui.NetworkAction.values().forEach { viewModel.onNetworkAction(it) }
             dispatcher.scheduler.advanceTimeBy(299_000)
@@ -118,13 +124,13 @@ class ConnectionRecoveryTest {
             dispatcher.scheduler.advanceTimeBy(1_500)
             assertEquals(first + 1, attempt())
             waitUntil("second failure") { viewModel.reconnect.value?.retryAtNanos != null }
-            Thread.sleep(20)
+            awaitCollector(viewModel)
 
             viewModel.setChatForeground(true)
             viewModel.onAppForegrounded()
             assertEquals(first + 2, attempt())
             waitUntil("third failure") { viewModel.reconnect.value?.retryAtNanos != null }
-            Thread.sleep(20)
+            awaitCollector(viewModel)
             dispatcher.scheduler.advanceTimeBy(1_001) // the backoff started over
             assertEquals(first + 3, attempt())
         } finally {
@@ -143,12 +149,8 @@ class ConnectionRecoveryTest {
         try {
             viewModel.connect("127.0.0.1", closedPort, "test-token")
             repeat(12) { n ->
-                val deadline = System.nanoTime() + 5_000_000_000
-                while (viewModel.reconnect.value?.retryAtNanos == null) {
-                    assertTrue("no retry scheduled after failure ${n + 1}", System.nanoTime() < deadline)
-                    Thread.sleep(5)
-                }
-                Thread.sleep(20) // let the OkHttp thread leave the status collector
+                waitUntil("retry after failure ${n + 1}") { viewModel.reconnect.value?.retryAtNanos != null }
+                awaitCollector(viewModel)
                 eager.scheduler.advanceTimeBy(30_001)
             }
         } finally {

@@ -33,7 +33,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -316,7 +319,7 @@ private fun SurfaceCard(
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
-                            text = "● " + stringResource(R.string.drawer_state_working),
+                            text = dotLabel(C.clay, stringResource(R.string.drawer_state_working)),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = C.ink2
@@ -344,10 +347,11 @@ private fun SurfaceCard(
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
-                            text = stringResource(R.string.drawer_state_dead),
+                            // Red only on the dot: C.red text on C.chip at 10sp is ~3:1.
+                            text = dotLabel(C.red, stringResource(R.string.drawer_state_dead)),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = C.red
+                            color = C.ink2
                         )
                     }
                 } else {
@@ -583,4 +587,10 @@ private fun WorkspaceCard(
             }
         }
 }
+}
+
+/** "● label" with only the dot coloured; the label keeps the Text's colour. */
+private fun dotLabel(dot: Color, label: String) = buildAnnotatedString {
+    withStyle(SpanStyle(color = dot)) { append("● ") }
+    append(label)
 }
