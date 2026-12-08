@@ -94,6 +94,10 @@ data class ChatUiState(
     val draft: String = "",
     val attachments: List<ChatAttachment> = emptyList(),
     val sending: Boolean = false,
+    /** Messages wait in Claude Code's queue while it works: offer "send now". */
+    val canSendNow: Boolean = false,
+    /** "Send now" was pressed and the queue has not been taken yet. */
+    val sendingNow: Boolean = false,
     /** One-shot message for a toast; clear with [ChatActions.consumeError]. */
     val error: String? = null,
 ) {
@@ -107,6 +111,8 @@ interface ChatActions {
     val state: StateFlow<ChatUiState>
     fun setDraft(text: String)
     fun send()
+    /** Makes Claude Code take every queued message now; it cannot pick a single one. */
+    fun sendNow()
     /** Sends Escape to the surface. */
     fun stop()
     fun answer(option: ChatOption)

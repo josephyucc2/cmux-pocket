@@ -42,8 +42,11 @@ private data class HistoryResult(
     val reset: Boolean = false,
 )
 
-/** A sent prompt not yet seen in the transcript. [sawUser]: a later user message arrived that did not match. */
-private class Pend(val text: String, var sawUser: Boolean = false)
+/**
+ * A sent prompt not yet seen in the transcript. [sawUser]: a later user message arrived that did not match.
+ * [queued]: sent while Claude worked, or unseen for longer than a normal echo takes.
+ */
+private class Pend(val text: String, var queued: Boolean, var sawUser: Boolean = false)
 
 /** Everything remembered per surface; the UI only ever sees the current one. */
 private class SurfaceChat {
@@ -57,6 +60,7 @@ private class SurfaceChat {
     var pending: List<Pend> = emptyList()
     var rows: List<ChatRow> = emptyList()
     var sending = false
+    var sendingNow = false
     var awaiting = false
     var prompt: ChatPrompt? = null
     var answering = false
@@ -68,6 +72,10 @@ private const val MAX_ITEMS = 5_000
 private const val READ_CHUNK = 512 * 1024
 /** A pending prompt the transcript never echoes recognizably is dropped after this. */
 private const val PENDING_TIMEOUT_MS = 5 * 60_000L
+private const val ECHO_MS = 2_000L
+private const val SEND_NOW_TIMEOUT_MS = 10_000L
+/** Claude Code's chat:sendNow chord (2.1.275+), one key per call: cmux pastes longer text and drops control keys. */
+private val SEND_NOW_KEYS = listOf("\u0018", "\u0013")
 
 private fun readFully(input: InputStream, buf: ByteArray): Int {
     var n = 0
@@ -214,6 +222,7 @@ class ChatController(
             surfaceId = sid, loading = !s.loaded, hasSession = s.hasSession, status = status, rows = s.rows,
             awaitingChoice = s.awaiting, prompt = s.prompt, answering = s.answering, draft = s.draft,
             attachments = s.attachments, sending = s.sending, error = error,
+            canSendNow = canSendNow(status, s.awaiting, s.pending.map { it.queued }), sendingNow = s.sendingNow,
         )
     }
 
@@ -307,13 +316,51 @@ class ChatController(
         }
     }
 
-    private suspend fun deliver(sid: String, s: SurfaceChat, draft: String, sent: List<ChatAttachment>, message: String) {
+    // Not Escape: that kills a running command, and once the queue was just taken it aborts the new turn.
+    override fun sendNow() {
+        val sid = cur ?: return
+        val s = chatOf(sid)
+        if (s.sendingNow || !_state.value.canSendNow) return
+        val waiting = s.pending
+        s.sendingNow = true
+        publish()
+        scope.launch {
+            try {
+                val pressed = inputMutex.withLock { pressSendNow(sid, s, waiting) }
+                if (!pressed) return@launch
+                var left = SEND_NOW_TIMEOUT_MS
+                while (left > 0 && s.pending.any { it in waiting }) { delay(250); left -= 250 }
+                // Updates only arrive for the visible surface, so elsewhere "still pending" means nothing.
+                if (sid == cur && active && s.pending.any { it in waiting }) fail("Claude 還沒收下訊息，仍在排隊中")
+            } finally {
+                s.sendingNow = false
+                publish()
+            }
+        }
+    }
+
+    private suspend fun pressSendNow(sid: String, s: SurfaceChat, waiting: List<Pend>): Boolean {
+        if (!inputReady(sid, s, "訊息仍在排隊中") || s.pending.none { it in waiting }) return false
+        try {
+            SEND_NOW_KEYS.forEach { sendInput(sid, it, "key") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fail("立即送出失敗，訊息仍在排隊中")
+            return false
+        }
+        return true
+    }
+
+    /** Whether the screen shows the ordinary input box; otherwise tells the user why, ending with [kept]. */
+    private suspend fun inputReady(sid: String, s: SurfaceChat, kept: String): Boolean {
         val r = try {
             callRpc("chat.prompt", buildJsonObject { put("surface_id", sid) }, 5_000).jsonObject
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return fail("無法確認終端狀態，訊息還沒送出")
+            fail("無法確認終端狀態，$kept")
+            return false
         }
         val prompt = (r["prompt"] as? JsonObject)?.let { json.decodeFromJsonElement(ChatPrompt.serializer(), it) }
         val ready = r["input_ready"]?.jsonPrimitive?.booleanOrNull == true
@@ -321,10 +368,16 @@ class ChatController(
         if (prompt != null) {
             s.awaiting = true
             s.prompt = prompt
-            return fail("Claude 正在等你選擇，訊息還沒送出")
+            fail("Claude 正在等你選擇，$kept")
+            return false
         }
         // The agent state lags the screen by seconds, so an unreadable screen may be an unparsed menu.
-        if (!ready) return fail("終端現在不是輸入狀態，訊息還沒送出，請到終端確認")
+        if (!ready) fail("終端現在不是輸入狀態，$kept，請到終端確認")
+        return ready
+    }
+
+    private suspend fun deliver(sid: String, s: SurfaceChat, draft: String, sent: List<ChatAttachment>, message: String) {
+        if (!inputReady(sid, s, "訊息還沒送出")) return
         try {
             sendInput(sid, message, "text")
         } catch (e: CancellationException) {
@@ -345,11 +398,14 @@ class ChatController(
         val sentIds = sent.mapTo(HashSet()) { it.id }
         s.attachments = s.attachments.filterNot { it.id in sentIds }
         if (enterFailed) return fail("文字已送到終端，但沒有按到 Enter，請到終端確認")
-        val pend = Pend(message)
+        val pend = Pend(message, queued = sid == cur && status == SurfaceAgentStatus.WORKING)
         s.pending = s.pending + pend
         refreshRows(s)
         scope.launch {
-            delay(PENDING_TIMEOUT_MS)
+            delay(ECHO_MS)
+            pend.queued = true
+            if (sid == cur) publish()
+            delay(PENDING_TIMEOUT_MS - ECHO_MS)
             // A long tool run keeps Claude Code's queue closed; only expire once the agent is idle.
             while (pend in s.pending && sid == cur && status != SurfaceAgentStatus.IDLE) delay(30_000)
             if (pend in s.pending) {

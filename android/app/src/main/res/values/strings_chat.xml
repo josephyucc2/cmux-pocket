@@ -20,6 +20,9 @@
     <string name="chat_select_done">完成</string>
     <string name="chat_message_actions">複製選項</string>
     <string name="chat_pending">排隊中</string>
+    <string name="chat_send_now">立即送出</string>
+    <string name="chat_send_all_now">全部立即送出</string>
+    <string name="chat_sending_now">送出中…</string>
     <string name="chat_thinking_seconds">思考 %1$d 秒</string>
     <string name="chat_thinking">思考</string>
     <string name="chat_thinking_empty">沒有留下思考內容</string>
