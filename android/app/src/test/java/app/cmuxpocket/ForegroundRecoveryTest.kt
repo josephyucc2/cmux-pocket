@@ -2,7 +2,9 @@ package app.cmuxpocket
 
 import androidx.lifecycle.viewModelScope
 import app.cmuxpocket.transport.ConnectionStatus
+import app.cmuxpocket.ui.PhoneWidthPhase
 import app.cmuxpocket.ui.TerminalViewModel
+import app.cmuxpocket.ui.TerminalWidthMetrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -13,6 +15,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -61,6 +64,7 @@ class ForegroundRecoveryTest {
         answerRpc: () -> Boolean = { true },
         onOpenSocket: (WebSocket) -> Unit = {},
         onRpc: (method: String, params: kotlinx.serialization.json.JsonObject) -> Unit = { _, _ -> },
+        capabilities: List<String> = emptyList(),
     ): MockResponse {
         var sawWorkspaceList = false
         return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
@@ -85,7 +89,7 @@ class ForegroundRecoveryTest {
                         put("mac_display_name", "cmux Host")
                         put("gateway_version", "0.2.0")
                         put("protocol_version", "2.0.0")
-                        put("capabilities", buildJsonArray { })
+                        put("capabilities", buildJsonArray { capabilities.forEach { add(it) } })
                         put(
                             "cmux_status",
                             buildJsonObject {
@@ -118,6 +122,56 @@ class ForegroundRecoveryTest {
 
     private fun TerminalViewModel.connectToServer() {
         connect("127.0.0.1", server.port, "test-only-token")
+    }
+
+    @Test
+    fun chatViewReleasesThePhoneWidthAndTheTerminalAsksAgain() = runBlocking {
+        // Columns of each viewport report; null is a clear.
+        val reports = java.util.concurrent.CopyOnWriteArrayList<Int?>()
+        var socket: WebSocket? = null
+        server.enqueue(
+            gatewaySocket(
+                onOpenSocket = { socket = it },
+                onRpc = { method, params ->
+                    if (method == "mobile.terminal.viewport") reports += params["viewport_columns"]?.jsonPrimitive?.content?.toInt()
+                },
+                capabilities = listOf("chat.v1", "terminal.viewport.v1"),
+            )
+        )
+        server.start()
+        val model = TerminalViewModel()
+        suspend fun waitFor(what: String, ok: () -> Boolean) =
+            assertTrue("$what: $reports", kotlinx.coroutines.withTimeoutOrNull(5_000) { while (!ok()) delay(20); true } == true)
+        try {
+            model.connectToServer()
+            withTimeout(8_000) { model.syncPhase.first { it == app.cmuxpocket.ui.AppSyncPhase.READY } }
+            socket!!.send("""{"event":"terminal.render_grid","data":{"surface_id":"surf-1","state_seq":1,"columns":120,"rows":40,"full":true}}""")
+            waitFor("first frame") { model.activeScreenState.value.columns == 120 }
+            model.updatePhoneWidthMetrics("surf-1", TerminalWidthMetrics(400f, 400f, 8f, 20f))
+            model.setPhoneWidthEnabled("surf-1", true)
+            waitFor("heartbeat on the terminal") { reports.size >= 2 }
+            assertEquals(setOf<Int?>(50), reports.toSet())
+
+            model.setChatMode(true)
+            waitFor("released") { reports.last() == null && model.phoneWidthStates.value.isEmpty() }
+            val sent = reports.size
+            model.setPhoneWidthEnabled("surf-1", true)
+            delay(2_000) // longer than one heartbeat
+            assertEquals("silent in chat", sent, reports.size)
+
+            model.setChatMode(false)
+            waitFor("asked again") { reports.size > sent && reports.last() == 50 }
+            assertEquals(120, model.phoneWidthStates.value["surf-1"]?.basisColumns)
+
+            // A switch back before the clear is answered must not lose the mode.
+            model.setChatMode(true)
+            model.setChatMode(false)
+            waitFor("asked again after a quick switch") { reports.takeLast(2) == listOf(null, 50) }
+            assertTrue(model.phoneWidthStates.value["surf-1"]?.phase != PhoneWidthPhase.FAILED)
+        } finally {
+            model.disconnect()
+            model.viewModelScope.cancel()
+        }
     }
 
     @Test

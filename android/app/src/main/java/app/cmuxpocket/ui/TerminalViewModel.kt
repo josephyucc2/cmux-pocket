@@ -144,6 +144,8 @@ class TerminalViewModel : ViewModel() {
     private val widthRequestJobs = mutableMapOf<String, Job>()
     private val widthConfirmedAtNanos = mutableMapOf<String, Long>()
     private var lastViewportGeneration = 0L
+    /** Surface whose phone width was released because the chat covers it, with its state at that time. */
+    private var chatPausedWidth: Pair<String, PhoneWidthState>? = null
     /** Layout for newly opened terminals; set from Settings, never a live switch. */
     private var defaultPhoneWidthMode = false
     private val defaultAppliedSurfaces = mutableSetOf<String>()
@@ -203,6 +205,11 @@ class TerminalViewModel : ViewModel() {
 
     fun setChatForeground(foreground: Boolean) { chatForeground.value = foreground }
 
+    private val visibility = combine(chatForeground, chatMode, _selectedSurfaceId) { fg, mode, sid -> clientVisibility(fg, mode, sid) }
+        .distinctUntilChanged()
+
+    private fun currentVisibility() = clientVisibility(chatForeground.value, chatMode.value, _selectedSurfaceId.value)
+
     private fun findSurface(workspaces: List<WorkspaceInfo>, sid: String?): SurfaceInfo? =
         sid?.let { id -> workspaces.asSequence().flatMap { it.surfaces }.firstOrNull { it.id == id } }
 
@@ -226,11 +233,15 @@ class TerminalViewModel : ViewModel() {
             }.collect {}
         }
         viewModelScope.launch {
-            combine(chatForeground, chatMode, _selectedSurfaceId) { fg, mode, sid -> clientVisibility(fg, mode, sid) }
-                .distinctUntilChanged()
-                .collect { v ->
-                    if (_syncPhase.value == AppSyncPhase.READY) wsClient.sendVisibility(v.visible, v.view, v.surfaceId)
-                }
+            visibility.collect { v ->
+                if (chatPausedWidth?.first != v.surfaceId) chatPausedWidth = null
+                if (v.view == "chat") pausePhoneWidthForChat() else resumePhoneWidthAfterChat()
+            }
+        }
+        viewModelScope.launch {
+            visibility.collect { v ->
+                if (_syncPhase.value == AppSyncPhase.READY) wsClient.sendVisibility(v.visible, v.view, v.surfaceId)
+            }
         }
     }
 
@@ -746,7 +757,7 @@ class TerminalViewModel : ViewModel() {
                     _syncPhase.value = AppSyncPhase.READY
                     // Gateway state is per-connection (defaults visible/terminal): always re-send, after READY so
                     // a change made during sync (dropped by the READY-gated collector) is not lost.
-                    clientVisibility(chatForeground.value, chatMode.value, _selectedSurfaceId.value)
+                    currentVisibility()
                         .let { wsClient.sendVisibility(it.visible, it.view, it.surfaceId) }
                     _statusMessage.value = "Ready"
                     _connectionReadiness.value = ConnectionReadiness(
@@ -1131,8 +1142,10 @@ class TerminalViewModel : ViewModel() {
      * Enabling is explicit per surface and never restored silently: switching
      * surfaces, backgrounding the app, losing the connection or turning the
      * mode off releases the report so the host can return to the laptop grid.
+     * The one exception is the chat view: it only pauses the mode (see [pausePhoneWidthForChat]).
      */
     fun setPhoneWidthEnabled(surfaceId: String, enabled: Boolean) {
+        if (enabled && currentVisibility().view == "chat") return
         if (surfaceId.isNotBlank()) defaultAppliedSurfaces.add(surfaceId)
         if (!enabled) {
             releasePhoneWidth(surfaceId)
@@ -1187,6 +1200,28 @@ class TerminalViewModel : ViewModel() {
         surfaces.forEach { releasePhoneWidth(it) }
     }
 
+    /** The chat does not show the grid: stop the heartbeat and give the Mac its width back. */
+    private fun pausePhoneWidthForChat() {
+        val sid = _selectedSurfaceId.value
+        val state = _phoneWidthStates.value[sid]
+        if (sid != null && state?.enabled == true) chatPausedWidth = sid to state
+        releaseAllPhoneWidths()
+    }
+
+    /** Back on the terminal: ask for the phone width again, once the release has settled. */
+    private fun resumePhoneWidthAfterChat() {
+        val (sid, paused) = chatPausedWidth ?: return
+        val v = currentVisibility()
+        if (!v.visible || v.view == "chat" || v.surfaceId != sid || widthMetrics[sid] == null) return
+        if (_phoneWidthStates.value[sid]?.phase == PhoneWidthPhase.RESTORING) return
+        chatPausedWidth = null
+        // No frames arrive during the chat, so the screen on hand still has the phone's own columns.
+        if (paused.basisColumns != null && paused.basisRows != null && sid !in macBasis) {
+            macBasis[sid] = paused.basisColumns to paused.basisRows
+        }
+        setPhoneWidthEnabled(sid, true)
+    }
+
     /** Font size or canvas size changed; refit after the gesture settles. */
     fun updatePhoneWidthMetrics(
         surfaceId: String,
@@ -1198,6 +1233,7 @@ class TerminalViewModel : ViewModel() {
         } else {
             widthMetrics[surfaceId] = metrics
         }
+        resumePhoneWidthAfterChat()
         maybeApplyDefaultPhoneWidth(surfaceId)
         val state = _phoneWidthStates.value[surfaceId] ?: return
         if (!state.enabled || metrics == null || autoRefitPaused) return
@@ -1440,6 +1476,7 @@ class TerminalViewModel : ViewModel() {
                 macBasisInvalidUntil[surfaceId] = System.nanoTime() + MAC_BASIS_INVALIDATE_NANOS
             }
             setPhoneWidthState(surfaceId, settled)
+            resumePhoneWidthAfterChat()
         }
     }
 
@@ -1452,6 +1489,7 @@ class TerminalViewModel : ViewModel() {
         // The canvas metrics are local and survive a reconnect; keeping them
         // lets the mode be re-enabled without waiting for a layout change.
         reportedSurfaces.clear()
+        chatPausedWidth = null
         defaultAppliedSurfaces.clear()
         macBasis.clear()
         macBasisInvalidUntil.clear()

@@ -57,16 +57,13 @@ fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: Li
             }
             ChatTool(item.toolId ?: item.id, item.name.orEmpty(), item.summary.orEmpty(), item.input.orEmpty(), state, result?.text, result?.lines ?: 0)
         }
-        val live = tools.last().state.let { it == ChatToolState.RUNNING || it == ChatToolState.WAITING }
-        val merged = if (live) tools.dropLast(1) else tools
-        if (merged.isNotEmpty()) {
-            val text = merged.filter { it.name.lowercase() !in LISTING_TOOLS }.mapNotNull { it.result }.joinToString("\n")
-            rows += ChatRow.Tools(toolItems[0].id + "#tools", merged, cachedFilePaths(text, 6, 2))
-        }
-        if (live) {
-            val key = if (merged.isEmpty()) toolItems[0].id + "#tools" else toolItems.last().id + "#tools"
-            rows += ChatRow.Tools(key, listOf(tools.last()), emptyList())
-        }
+        // The newest tool keeps its own line until the segment ends, whatever its state: splitting on
+        // "running" added and removed a line with every tool call and every status change.
+        val split = isLastSegment && tools.size > 1
+        val text = tools.filter { it.name.lowercase() !in LISTING_TOOLS }.mapNotNull { it.result }.joinToString("\n")
+        // All files stay on the first row, so previews do not move when the newest tool is merged.
+        rows += ChatRow.Tools(toolItems[0].id + "#tools", if (split) tools.dropLast(1) else tools, cachedFilePaths(text, 6, 2))
+        if (split) rows += ChatRow.Tools(toolItems[0].id + "#last", listOf(tools.last()), emptyList())
     }
     pending.forEachIndexed { i, text -> rows += userRow("pending:$i", text, emptyList(), pending = true) }
     return rows
@@ -85,6 +82,15 @@ fun finishedReplyKeys(rows: List<ChatRow>, status: SurfaceAgentStatus): Set<Stri
     }
     if (status == SurfaceAgentStatus.IDLE || status == SurfaceAgentStatus.DEAD) last?.let(keys::add)
     return keys
+}
+
+/**
+ * Replies with space for the copy row: finished turns, and a reply nothing follows yet. Ignores the agent
+ * status, which drops to unknown and back while Claude works; the next tool line takes the same 48dp.
+ */
+fun replyFooterKeys(rows: List<ChatRow>): Set<String> {
+    val newest = rows.lastOrNull { it !is ChatRow.User || !it.pending }
+    return finishedReplyKeys(rows, SurfaceAgentStatus.UNKNOWN) + setOfNotNull((newest as? ChatRow.Assistant)?.key)
 }
 
 private fun userRow(key: String, text: String, images: List<String>, pending: Boolean = false): ChatRow.User {

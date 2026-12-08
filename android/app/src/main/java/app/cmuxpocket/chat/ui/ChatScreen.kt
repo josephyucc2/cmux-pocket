@@ -65,10 +65,10 @@ import app.cmuxpocket.chat.ChatUiState
 import app.cmuxpocket.chat.PROMPT_BODY_LINES
 import app.cmuxpocket.chat.finishedReplyKeys
 import app.cmuxpocket.chat.promptAnswerable
+import app.cmuxpocket.chat.replyFooterKeys
 import app.cmuxpocket.chat.toolLabel
 import app.cmuxpocket.chat.toolTextTruncated
 import app.cmuxpocket.ui.SurfaceAgentStatus
-import kotlinx.coroutines.flow.filter
 
 /** "Chat | Terminal" switch; each half is a 48dp-high touch target around the 36dp visual. */
 @Composable
@@ -199,19 +199,13 @@ private fun MessageList(
     onPreview: (ChatPreview) -> Unit,
 ) {
     val listState = key(state.surfaceId) { rememberLazyListState() }
-    // Follow new messages only while the user is parked at the bottom.
-    var stick by remember(state.surfaceId) { mutableStateOf(true) }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.filter { !it }.collect {
-            stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 8
-        }
-    }
-    val last = state.rows.lastOrNull()?.key
-    LaunchedEffect(last, state.rows.size) { if (stick) listState.scrollToItem(0) }
-
     val reversed = remember(state.rows) { state.rows.asReversed() }
     val finished = remember(state.rows, state.status) { finishedReplyKeys(state.rows, state.status) }
-    LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = PaddingValues(vertical = 8.dp)) {
+    val footers = remember(state.rows) { replyFooterKeys(state.rows) }
+    LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = PaddingValues(top = 8.dp)) {
+        // The list holds on to its first visible key. While that is this fixed item, new messages are laid out
+        // above it, so the bottom is followed in the same frame and no scroll call can interrupt the user's drag.
+        item(key = "bottom") { Spacer(Modifier.height(8.dp)) }
         items(reversed, key = { it.key }) { row ->
             // One root per item: reverseLayout would also flip the order of sibling children.
             Column { when (row) {
@@ -223,7 +217,7 @@ private fun MessageList(
                     AssistantText(row, expanded)
                     ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
                     // No start padding: the 16dp icon centred in its 48dp target already lines up with the text.
-                    if (row.key in finished) CopyIconButton(row.markdown)
+                    if (row.key in footers) Box(Modifier.height(48.dp)) { if (row.key in finished) CopyIconButton(row.markdown) }
                 }
                 is ChatRow.Thinking -> ThinkingLine(row, expanded)
                 is ChatRow.Tools -> {

@@ -61,8 +61,39 @@ class ChatLogicTest {
         val needs = buildChatRows(items, SurfaceAgentStatus.NEEDS_INPUT, emptyList())
         assertEquals(ChatToolState.WAITING, (needs[2] as ChatRow.Tools).tools.single().state)
         val idle = buildChatRows(items, SurfaceAgentStatus.IDLE, emptyList())
-        assertEquals(2, idle.size)
-        assertEquals(ChatToolState.STOPPED, (idle[1] as ChatRow.Tools).tools.last().state)
+        assertEquals(ChatToolState.STOPPED, (idle[2] as ChatRow.Tools).tools.single().state)
+    }
+
+    @Test fun statusFlapsNeverMoveRows() {
+        val turn = listOf(user("u", "go"), text("a", "1"), think("k", 1), tool("t1"), result("r1", "t1"), tool("t2"), result("r2", "t2"), text("b", "2"))
+        for (n in 1..turn.size) {
+            val layouts = SurfaceAgentStatus.entries.map { st ->
+                val rows = buildChatRows(turn.take(n), st, listOf("queued"))
+                rows.map { it.key to (it as? ChatRow.Tools)?.tools?.size } to replyFooterKeys(rows)
+            }
+            assertEquals("after $n items", 1, layouts.toSet().size)
+        }
+    }
+
+    @Test fun toolCallsKeepTwoLinesUntilTheSegmentEnds() {
+        val items = mutableListOf(tool("t1"), result("r1", "t1", t = "saved /tmp/a.png"))
+        val keys = mutableSetOf<List<String>>()
+        for (i in 2..4) for (item in listOf(tool("t$i"), result("r$i", "t$i", t = "saved /tmp/$i.png"))) {
+            items += item
+            val rows = buildChatRows(items, SurfaceAgentStatus.WORKING, emptyList())
+            keys += rows.map { it.key }
+            assertEquals(items.count { it.kind == "tool_result" }, (rows[0] as ChatRow.Tools).files.size)
+        }
+        assertEquals(setOf(listOf("t1#tools", "t1#last")), keys)
+        val ended = buildChatRows(items + text("x", "done"), SurfaceAgentStatus.WORKING, emptyList())
+        assertEquals(listOf("t1#tools", "x#text"), ended.map { it.key })
+    }
+
+    @Test fun copyRowSpaceFollowsTheRowsOnly() {
+        val items = listOf(user("u1", "go"), text("a", "1"), tool("t1"), text("b", "2"), user("u2", "more"), text("c", "3"))
+        fun footers(list: List<ChatItem>) = replyFooterKeys(buildChatRows(list, SurfaceAgentStatus.WORKING, listOf("queued")))
+        assertEquals(setOf("b#text", "c#text"), footers(items))
+        assertEquals(setOf("b#text"), footers(items + tool("t2")))
     }
 
     @Test fun earlierUnfinishedToolIsStoppedEvenWhenWorking() {
@@ -90,7 +121,7 @@ class ChatLogicTest {
         )
         assertEquals(after.size, after.map { it.key }.toSet().size)
         assertEquals(before.size, before.map { it.key }.toSet().size)
-        val stable = before.dropLast(1).map { it.key }.filter { it != "t2#tools" }
+        val stable = before.dropLast(1).map { it.key }.filter { it != "t1#last" }
         assertTrue(after.map { it.key }.containsAll(stable))
     }
 

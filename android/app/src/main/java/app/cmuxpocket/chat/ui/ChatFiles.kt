@@ -69,6 +69,8 @@ sealed interface ChatPreview {
 }
 
 private object Pending
+/** Cached for a file that failed to load: it is retried without showing the placeholder again. */
+private object Missing
 
 /** Thumbnails and markdown text, keyed by surface + row + path so a later message refetches the file. */
 private val fileCache = object : LruCache<String, Any>(cacheBytes()) {
@@ -92,13 +94,14 @@ private val downloads = Semaphore(2)
 private val docDownloads = Semaphore(2)
 private const val LOAD_TIMEOUT_MS = 60_000L
 
-/** Pending, null (missing / failed; never cached) or the loaded value. */
+/** Pending, null (missing / failed; retried the next time it is shown) or the loaded value. */
 @Composable
 private fun rememberLoaded(key: String, permits: Semaphore = downloads, load: suspend () -> Any?): Any? {
-    val state = produceState<Any?>(fileCache.get(key) ?: Pending, key) {
-        if (value === Pending) {
+    val cached = remember(key) { fileCache.get(key) ?: Pending }
+    val state = produceState(cached.takeIf { it !== Missing }, key) {
+        if (cached === Pending || cached === Missing) {
             val r = permits.withPermit { withTimeoutOrNull(LOAD_TIMEOUT_MS) { withContext(Dispatchers.Default) { load() } } }
-            if (r != null) fileCache.put(key, r)
+            fileCache.put(key, r ?: Missing)
             value = r
         }
     }
