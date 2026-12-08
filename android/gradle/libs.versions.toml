@@ -1,0 +1,6 @@
+[versions]
+commonmark = "0.22.0"
+
+[libraries]
+commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
+commonmark-tables = { module = "org.commonmark:commonmark-ext-gfm-tables", version.ref = "commonmark" }

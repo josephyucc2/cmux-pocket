@@ -2,6 +2,7 @@
 
 pub mod args;
 pub mod backend;
+pub mod claude_session;
 pub mod error;
 pub mod events;
 pub mod lifecycle;
@@ -11,6 +12,7 @@ pub mod tree_parser;
 
 pub use args::*;
 pub use backend::{CmuxBackend, CmuxCapabilities, TerminalInputKind};
+pub use claude_session::{parse_claude_session, ClaudeSession};
 pub use error::CmuxError;
 pub use events::CmuxEventStream;
 pub use lifecycle::{

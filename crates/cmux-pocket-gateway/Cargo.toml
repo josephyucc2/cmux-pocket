@@ -20,6 +20,7 @@ tracing = "0.1"
 uuid = { version = "1.8", features = ["v4"] }
 parking_lot = "0.12"
 async-trait = "0.1"
+base64 = "0.22"
 
 [dev-dependencies]
 tokio = { version = "1.38", features = ["full", "test-util"] }

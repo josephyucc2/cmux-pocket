@@ -1,0 +1,443 @@
+package app.cmuxpocket.chat.ui
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.cmuxpocket.R
+import app.cmuxpocket.chat.ChatActions
+import app.cmuxpocket.chat.ChatRow
+import app.cmuxpocket.chat.ChatTool
+import app.cmuxpocket.chat.ChatToolState
+import app.cmuxpocket.chat.ChatUiState
+import app.cmuxpocket.chat.toolLabel
+import app.cmuxpocket.ui.SurfaceAgentStatus
+import kotlinx.coroutines.flow.filter
+
+/** "Chat | Terminal" switch; each half is a 48dp-high touch target around the 36dp visual. */
+@Composable
+fun ModeSwitch(chatSelected: Boolean, onSelect: (chat: Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier.height(48.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.matchParentSize().padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(ChatColors.well))
+        Row(Modifier.padding(horizontal = 3.dp)) {
+            listOf(true to R.string.chat_mode_chat, false to R.string.chat_mode_terminal).forEach { (chat, label) ->
+                val on = chat == chatSelected
+                Box(
+                    Modifier.fillMaxHeight().widthIn(min = 52.dp)
+                        .selectable(selected = on, role = Role.Tab) { onSelect(chat) }
+                        .padding(vertical = 9.dp).clip(RoundedCornerShape(7.dp))
+                        .background(if (on) ChatColors.bubble else ChatColors.well)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(label), fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (on) ChatColors.ink else ChatColors.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatTopBar(
+    title: String,
+    status: SurfaceAgentStatus,
+    connected: Boolean,
+    onOpenDrawer: () -> Unit,
+    onShowTerminal: () -> Unit,
+) {
+    val (label, color) = when {
+        !connected -> R.string.chat_status_disconnected to ChatColors.muted
+        status == SurfaceAgentStatus.WORKING -> R.string.chat_status_working to ChatColors.clayText
+        status == SurfaceAgentStatus.NEEDS_INPUT -> R.string.chat_status_needs_input to ChatColors.amber
+        status == SurfaceAgentStatus.IDLE -> R.string.chat_status_idle to ChatColors.muted
+        status == SurfaceAgentStatus.DEAD -> R.string.chat_status_dead to ChatColors.muted
+        else -> R.string.chat_status_unknown to ChatColors.muted
+    }
+    val pulse = if (connected && status == SurfaceAgentStatus.WORKING) {
+        rememberInfiniteTransition(label = "dot").animateFloat(
+            1f, 0.35f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "dotAlpha",
+        ).value
+    } else 1f
+    Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenDrawer),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Default.Menu, stringResource(R.string.chat_open_sessions), tint = ChatColors.ink, modifier = Modifier.size(20.dp)) }
+            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Text(
+                    title, color = ChatColors.ink, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).alpha(pulse).background(color, CircleShape))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(label), color = color, fontSize = 13.sp, maxLines = 1)
+                }
+            }
+            ModeSwitch(chatSelected = true, onSelect = { if (!it) onShowTerminal() })
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.line))
+    }
+}
+
+@Composable
+fun ChatScreen(
+    actions: ChatActions,
+    title: String,
+    connected: Boolean,
+    onOpenDrawer: () -> Unit,
+    onShowTerminal: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by actions.state.collectAsState()
+    val context = LocalContext.current
+    var preview by remember(state.surfaceId) { mutableStateOf<ChatPreview?>(null) }
+    val expanded = remember(state.surfaceId) { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(state.error) {
+        state.error?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            actions.consumeError()
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().background(ChatColors.bg)) {
+        val maxCardHeight = maxHeight * 0.6f
+        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal)
+            if (state.awaitingChoice) ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    !state.hasSession && !state.loading -> Column(
+                        Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally,
+                    ) {
+                        Text(stringResource(R.string.chat_no_session), color = ChatColors.muted, fontSize = 15.sp)
+                        Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onShowTerminal).padding(horizontal = 16.dp), Alignment.Center) {
+                            Text(stringResource(R.string.chat_go_terminal), color = ChatColors.clayText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    state.loading && state.rows.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Spinner(32) }
+                    else -> MessageList(state, actions, expanded) { preview = it }
+                }
+            }
+            ChatComposer(state, actions, Modifier.padding(bottom = 8.dp))
+        }
+        preview?.let { ChatPreviewOverlay(it, actions) { preview = null } }
+    }
+}
+
+@Composable
+private fun MessageList(
+    state: ChatUiState,
+    actions: ChatActions,
+    expanded: SnapshotStateMap<String, Boolean>,
+    onPreview: (ChatPreview) -> Unit,
+) {
+    val listState = key(state.surfaceId) { rememberLazyListState() }
+    // Follow new messages only while the user is parked at the bottom.
+    var stick by remember(state.surfaceId) { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.filter { !it }.collect {
+            stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 8
+        }
+    }
+    val last = state.rows.lastOrNull()?.key
+    LaunchedEffect(last, state.rows.size) { if (stick) listState.scrollToItem(0) }
+
+    val reversed = remember(state.rows) { state.rows.asReversed() }
+    LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = PaddingValues(vertical = 8.dp)) {
+        items(reversed, key = { it.key }) { row ->
+            // One root per item: reverseLayout would also flip the order of sibling children.
+            Column { when (row) {
+                is ChatRow.User -> UserBubble(row)
+                is ChatRow.Assistant -> {
+                    MarkdownText(row.markdown, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
+                }
+                is ChatRow.Thinking -> ThinkingLine(row, expanded)
+                is ChatRow.Tools -> {
+                    ToolsBlock(row, expanded)
+                    ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
+                }
+            } }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UserBubble(row: ChatRow.User) {
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Spacer(Modifier.weight(0.18f))
+        Column(Modifier.weight(0.82f), horizontalAlignment = Alignment.End) {
+            Box(
+                Modifier.alpha(if (row.pending) 0.6f else 1f)
+                    .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)).background(ChatColors.bubble)
+                    .combinedClickable(onClick = {}, onLongClick = { copyText(context, row.text) })
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) { Text(row.text, color = ChatColors.ink, fontSize = 15.sp, lineHeight = 23.sp) }
+            if (row.pending) Text(stringResource(R.string.chat_pending), color = ChatColors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+@Composable
+private fun Chevron(open: Boolean) = Icon(
+    if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+    null, tint = ChatColors.muted, modifier = Modifier.size(16.dp),
+)
+
+@Composable
+private fun ThinkingLine(row: ChatRow.Thinking, expanded: SnapshotStateMap<String, Boolean>) {
+    val k = "think:${row.key}"
+    val open = expanded[k] == true
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(
+            Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { expanded[k] = !open },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                row.seconds?.let { stringResource(R.string.chat_thinking_seconds, it) } ?: stringResource(R.string.chat_thinking),
+                color = ChatColors.muted, fontSize = 14.sp,
+            )
+            Chevron(open)
+        }
+        if (open) {
+            if (row.text.isBlank()) Text(stringResource(R.string.chat_thinking_empty), color = ChatColors.muted, fontSize = 14.sp, fontStyle = FontStyle.Italic)
+            else Text(row.text, color = ChatColors.muted, fontSize = 14.sp, lineHeight = 21.sp)
+        }
+    }
+}
+
+@Composable
+private fun StateDot(state: ChatToolState) {
+    when (state) {
+        ChatToolState.RUNNING -> Spinner(11)
+        else -> Box(Modifier.size(8.dp).background(
+            when (state) {
+                ChatToolState.DONE -> ChatColors.ok
+                ChatToolState.FAILED -> ChatColors.clayText
+                ChatToolState.WAITING -> ChatColors.amber
+                else -> ChatColors.muted
+            }, CircleShape,
+        ))
+    }
+}
+
+@Composable
+private fun ToolsBlock(row: ChatRow.Tools, expanded: SnapshotStateMap<String, Boolean>) {
+    if (row.tools.size == 1) {
+        ToolLine(row.tools[0], expanded, Modifier.padding(horizontal = 16.dp))
+        return
+    }
+    val k = "tools:${row.key}"
+    val open = expanded[k] == true
+    val summary = when {
+        row.tools.any { it.state == ChatToolState.RUNNING } -> ChatToolState.RUNNING
+        row.tools.any { it.state == ChatToolState.WAITING } -> ChatToolState.WAITING
+        row.tools.any { it.state == ChatToolState.FAILED } -> ChatToolState.FAILED
+        else -> ChatToolState.DONE
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(
+            Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { expanded[k] = !open },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StateDot(summary)
+            Text(stringResource(R.string.chat_tools_count, row.tools.size), color = ChatColors.muted, fontSize = 14.sp)
+            Chevron(open)
+        }
+        if (open) row.tools.forEach { ToolLine(it, expanded, Modifier.padding(start = 12.dp)) }
+    }
+}
+
+private const val INPUT_PREVIEW_LINES = 6
+private const val PROMPT_BODY_LINES = 12
+
+@Composable
+private fun ToolLine(tool: ChatTool, expanded: SnapshotStateMap<String, Boolean>, modifier: Modifier = Modifier) {
+    val k = "tool:${tool.id}"
+    val open = expanded[k] == true
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { expanded[k] = !open },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StateDot(tool.state)
+            Text(toolLabel(tool), color = ChatColors.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Chevron(open)
+        }
+        if (open) ToolDetail(tool, expanded)
+    }
+}
+
+private val mono13 = TextStyle(color = ChatColors.ink, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp)
+
+@Composable
+private fun ExpandLink(text: String, onClick: () -> Unit) {
+    Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick), Alignment.CenterStart) {
+        Text(text, color = ChatColors.clayText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ToolDetail(tool: ChatTool, expanded: SnapshotStateMap<String, Boolean>) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        val lines = remember(tool.input) { tool.input.trimEnd('\n').lines() }
+        if (tool.input.isNotBlank()) {
+            val allKey = "toolin:${tool.id}"
+            val all = expanded[allKey] == true
+            val shown = if (all) lines else lines.take(INPUT_PREVIEW_LINES)
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ChatColors.well).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Column(Modifier.horizontalScroll(rememberScrollState())) {
+                    shown.forEachIndexed { i, line ->
+                        Row {
+                            Text("${i + 1}", style = mono13, color = ChatColors.muted, modifier = Modifier.widthIn(min = 22.dp).padding(end = 12.dp))
+                            Text(line, style = mono13, softWrap = false)
+                        }
+                    }
+                }
+                if (lines.size > INPUT_PREVIEW_LINES) {
+                    ExpandLink(
+                        if (all) stringResource(R.string.chat_input_less) else stringResource(R.string.chat_input_more, lines.size - INPUT_PREVIEW_LINES),
+                    ) { expanded[allKey] = !all }
+                }
+            }
+        }
+        val result = tool.result
+        if (result != null) {
+            val resultLines = remember(result) { result.trimEnd('\n').lines() }
+            val first = resultLines.firstOrNull { it.isNotBlank() }.orEmpty()
+            val total = maxOf(tool.resultLines, resultLines.size)
+            val outKey = "toolout:${tool.id}"
+            val full = expanded[outKey] == true
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.chat_result), color = ChatColors.muted, fontSize = 14.sp)
+                Text(first, color = ChatColors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }
+            if (total > 1) {
+                ExpandLink(
+                    if (full) stringResource(R.string.chat_output_less) else stringResource(R.string.chat_output_full, total),
+                ) { expanded[outKey] = !full }
+                if (full) {
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ChatColors.well).padding(12.dp)) {
+                        Text(result.trimEnd('\n'), style = mono13, softWrap = false, modifier = Modifier.horizontalScroll(rememberScrollState()))
+                        if (tool.resultLines > resultLines.size) {
+                            Text(stringResource(R.string.chat_output_truncated), color = ChatColors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceCard(
+    state: ChatUiState,
+    actions: ChatActions,
+    expanded: SnapshotStateMap<String, Boolean>,
+    onShowTerminal: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val prompt = state.prompt
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth()
+            .clip(shape).background(ChatColors.waitBg).border(1.dp, ChatColors.waitLine, shape)
+            .verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, top = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(8.dp).background(ChatColors.amber, CircleShape))
+            Text(stringResource(R.string.chat_choice_title), color = ChatColors.amber, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (prompt != null) {
+            Text(prompt.question, color = ChatColors.waitInk, fontSize = 15.sp, lineHeight = 23.sp, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
+            if (prompt.body.isNotBlank()) {
+                val bodyLines = remember(prompt.body) { prompt.body.lines() }
+                val allKey = "prompt:${prompt.promptId}"
+                val all = expanded[allKey] == true
+                Column(Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ChatColors.well).padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Text(
+                        (if (all) bodyLines else bodyLines.take(PROMPT_BODY_LINES)).joinToString("\n"),
+                        style = mono13, softWrap = false, modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    )
+                    if (bodyLines.size > PROMPT_BODY_LINES) {
+                        ExpandLink(
+                            if (all) stringResource(R.string.chat_input_less) else stringResource(R.string.chat_input_more, bodyLines.size - PROMPT_BODY_LINES),
+                        ) { expanded[allKey] = !all }
+                    }
+                }
+            }
+            prompt.options.forEachIndexed { i, opt ->
+                val primary = i == 0
+                Box(
+                    Modifier.padding(top = 8.dp).alpha(if (state.answering) 0.4f else 1f).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (primary) ChatColors.amber else Color0)
+                        .border(1.dp, if (primary) ChatColors.amber else ChatColors.waitLine, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !state.answering, role = Role.Button) { actions.answer(opt) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    Alignment.Center,
+                ) {
+                    Text(
+                        opt.label, color = if (primary) ChatColors.onClay else ChatColors.waitInk,
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp,
+                    )
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onShowTerminal), Alignment.Center) {
+            Text(
+                stringResource(if (prompt != null) R.string.chat_choice_terminal else R.string.chat_choice_unreadable),
+                color = ChatColors.amber, fontSize = 14.sp,
+            )
+        }
+    }
+}
+
+private val Color0 = androidx.compose.ui.graphics.Color.Transparent

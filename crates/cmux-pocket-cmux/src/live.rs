@@ -21,11 +21,12 @@ use tracing::{debug, warn};
 use crate::args::{
     capabilities_args, close_surface_args, close_workspace_args, current_args,
     list_notifications_args, list_notifications_json_args, new_surface_args, new_workspace_args,
-    ping_args, read_screen_args, rename_surface_args, rename_workspace_args, rpc_replay_args,
+    ping_args, read_screen_args, read_screen_lines_args, sessions_list_args, rename_surface_args, rename_workspace_args, rpc_replay_args,
     rpc_scroll_args, rpc_viewport_clear_args, rpc_viewport_report_args, select_workspace_args,
     send_input_args, tree_args, tree_args_with_ids,
 };
 use crate::backend::{CmuxBackend, CmuxCapabilities, TerminalInputKind};
+use crate::claude_session::{parse_claude_session, ClaudeSession};
 use crate::error::CmuxError;
 use crate::events::CmuxEventStream;
 use crate::lifecycle::{apply_agent_lifecycles, parse_agent_lifecycles, SurfaceAgentLifecycle};
@@ -351,6 +352,18 @@ impl CmuxBackend for LiveCmuxBackend {
     async fn list_agent_lifecycles(&self) -> Result<Vec<SurfaceAgentLifecycle>, CmuxError> {
         let raw = self.run_cmux(&current_args()).await?;
         parse_agent_lifecycles(&raw)
+    }
+
+    async fn claude_session_for_uuid(
+        &self,
+        surface_uuid: &str,
+    ) -> Result<Option<ClaudeSession>, CmuxError> {
+        let raw = self.run_cmux(&sessions_list_args(surface_uuid)).await?;
+        Ok(parse_claude_session(&raw))
+    }
+
+    async fn read_screen_text(&self, surface_id: &str, lines: usize) -> Result<String, CmuxError> {
+        self.run_cmux(&read_screen_lines_args(surface_id, lines)).await
     }
 
     async fn create_workspace(&self, name: &str) -> Result<WorkspaceInfo, CmuxError> {

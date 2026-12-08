@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 use crate::agent::AgentEventSupervisor;
+use crate::chat::ChatPoller;
 use crate::auth::{build_auth_error_invalid_token, build_auth_error_unauthenticated, verify_token};
 use crate::dispatch::{dispatch_rpc, DispatchContext, GatewayCallbacks};
 use crate::error::GatewayError;
@@ -49,6 +51,7 @@ pub struct CmuxGateway {
     pub viewport_leases: ViewportLeaseManager,
     clients: Arc<Mutex<Vec<ClientSession>>>,
     surface_identity: SurfaceIdentityMap,
+    uploads_root: PathBuf,
     priority_surfaces: Arc<Mutex<HashSet<String>>>,
     refresh_trigger: Arc<Notify>,
     shutdown_notify: Arc<Notify>,
@@ -93,6 +96,13 @@ async fn broadcast_clients(
     }
 }
 
+fn default_uploads_root() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join("Library/Caches/cmux-pocket/uploads")
+}
+
 impl CmuxGateway {
     /// Creates a new `CmuxGateway` after enforcing strict loopback-only bind host validation.
     #[allow(clippy::result_large_err)]
@@ -128,6 +138,7 @@ impl CmuxGateway {
             viewport_leases,
             clients: Arc::new(Mutex::new(Vec::new())),
             surface_identity: SurfaceIdentityMap::new(),
+            uploads_root: default_uploads_root(),
             priority_surfaces: Arc::new(Mutex::new(HashSet::new())),
             refresh_trigger: Arc::new(Notify::new()),
             shutdown_notify: Arc::new(Notify::new()),
@@ -143,6 +154,12 @@ impl CmuxGateway {
     /// Installs the host controller that serves `mobile.host.*` RPCs.
     pub fn with_host_controller(mut self, host_controller: SharedHostController) -> Self {
         self.host_controller = host_controller;
+        self
+    }
+
+    /// Overrides where `file.upload` stores attachments (tests inject a scratch dir).
+    pub fn with_uploads_root(mut self, uploads_root: PathBuf) -> Self {
+        self.uploads_root = uploads_root;
         self
     }
 
@@ -375,6 +392,8 @@ impl CmuxGateway {
                 surface_locks: &self.surface_locks,
                 host: &self.host_controller,
                 viewport_leases: &self.viewport_leases,
+                identity: &self.surface_identity,
+                uploads_root: &self.uploads_root,
                 callbacks: self.as_ref(),
             };
 
@@ -446,7 +465,18 @@ impl CmuxGateway {
             .await;
         });
 
+        let self_chat = self.clone();
+        let chat_handle = tokio::spawn(async move {
+            ChatPoller::run(
+                self_chat.backend.clone(),
+                self_chat.surface_identity.clone(),
+                self_chat.clients.clone(),
+            )
+            .await;
+        });
+
         let mut guard = self.tasks.lock();
+        guard.push(chat_handle);
         guard.push(screen_handle);
         guard.push(tree_handle);
         guard.push(agent_handle);

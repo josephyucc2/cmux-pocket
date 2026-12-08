@@ -1,0 +1,191 @@
+package app.cmuxpocket.chat
+
+import app.cmuxpocket.protocol.SurfaceInfo
+import app.cmuxpocket.ui.SurfaceAgentStatus
+import app.cmuxpocket.ui.agentStatus
+
+private val KNOWN_KINDS = setOf("user", "text", "thinking", "tool", "tool_result")
+
+/** Dedupes by id keeping order; a repeated id replaces the earlier item in place. */
+fun mergeChatItems(current: List<ChatItem>, incoming: List<ChatItem>, reset: Boolean): List<ChatItem> {
+    val out = LinkedHashMap<String, ChatItem>()
+    if (!reset) current.forEach { out[it.id] = it }
+    incoming.forEach { out[it.id] = it }
+    return out.values.toList()
+}
+
+// Tools whose results are content listings, not artifacts worth previewing.
+private val LISTING_TOOLS = setOf("read", "grep", "glob", "ls")
+
+fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: List<String>): List<ChatRow> {
+    val known = items.filter { it.kind in KNOWN_KINDS }
+    val results = known.filter { it.kind == "tool_result" && it.toolId != null }.associateBy { it.toolId }
+    // A block is a single user/text item or a run of thinking/tool/tool_result items.
+    val blocks = mutableListOf<MutableList<ChatItem>>()
+    for (item in known) {
+        val single = item.kind == "user" || item.kind == "text"
+        val last = blocks.lastOrNull()
+        if (single || last == null || last[0].kind == "user" || last[0].kind == "text") blocks += mutableListOf(item) else last += item
+    }
+    val rows = mutableListOf<ChatRow>()
+    blocks.forEachIndexed { index, group ->
+        val block = group[0]
+        if (block.kind == "user" || block.kind == "text") {
+            rows += if (block.kind == "user") ChatRow.User(block.id + "#user", block.text.orEmpty())
+            else ChatRow.Assistant(block.id + "#text", block.text.orEmpty(), cachedFilePaths(block.text.orEmpty(), 12, 3))
+            return@forEachIndexed
+        }
+        val isLastSegment = index == blocks.lastIndex
+        val thinking = group.filter { it.kind == "thinking" }
+        if (thinking.isNotEmpty()) {
+            val secs = thinking.mapNotNull { it.seconds }
+            rows += ChatRow.Thinking(
+                thinking[0].id + "#thinking",
+                if (secs.isEmpty()) null else secs.sum(),
+                thinking.mapNotNull { it.text?.takeIf { t -> t.isNotBlank() } }.joinToString("\n\n"),
+            )
+        }
+        val toolItems = group.filter { it.kind == "tool" }
+        if (toolItems.isEmpty()) return@forEachIndexed
+        val tools = toolItems.map { item ->
+            val result = results[item.toolId]
+            val state = when {
+                result != null -> if (result.ok) ChatToolState.DONE else ChatToolState.FAILED
+                isLastSegment && status == SurfaceAgentStatus.WORKING -> ChatToolState.RUNNING
+                isLastSegment && status == SurfaceAgentStatus.NEEDS_INPUT -> ChatToolState.WAITING
+                else -> ChatToolState.STOPPED
+            }
+            ChatTool(item.toolId ?: item.id, item.name.orEmpty(), item.summary.orEmpty(), item.input.orEmpty(), state, result?.text, result?.lines ?: 0)
+        }
+        val live = tools.last().state.let { it == ChatToolState.RUNNING || it == ChatToolState.WAITING }
+        val merged = if (live) tools.dropLast(1) else tools
+        if (merged.isNotEmpty()) {
+            val text = merged.filter { it.name.lowercase() !in LISTING_TOOLS }.mapNotNull { it.result }.joinToString("\n")
+            rows += ChatRow.Tools(toolItems[0].id + "#tools", merged, cachedFilePaths(text, 6, 2))
+        }
+        if (live) {
+            val key = if (merged.isEmpty()) toolItems[0].id + "#tools" else toolItems.last().id + "#tools"
+            rows += ChatRow.Tools(key, listOf(tools.last()), emptyList())
+        }
+    }
+    pending.forEachIndexed { i, text -> rows += ChatRow.User("pending:$i", text, pending = true) }
+    return rows
+}
+
+private val FILE_EXT = Regex("\\.(png|jpe?g|gif|webp|md)$", RegexOption.IGNORE_CASE)
+private val URL_RE = Regex("[A-Za-z][A-Za-z0-9+.-]*://[^\\s)\\]>\"'`]*")
+// Spaces are allowed inside backticks, quotes and markdown link targets.
+private val QUOTED_RE = Regex("`([^`\\n]+)`|\"([^\"\\n]+)\"|'([^'\\n]+)'|\\]\\(([^)\\n]+)\\)")
+private val TOKEN_RE = Regex("[^\\s,，。、；;:：（）()「」\"'`<>|\\[\\]！？!?{}《》【】“”‘’]+")
+private val CJK_PREFIX = Regex("^[\\u3400-\\u9fff\\u3040-\\u30ff]+(?=[/~])")
+
+private fun acceptPath(raw: String, bare: Boolean): String? {
+    var t = raw.trim()
+    if (bare) {
+        t = t.replace(CJK_PREFIX, "").replace(Regex("^\\*+(?=[^*/.])"), "").replace(Regex("(?<=[^*/])\\*+$"), "")
+    }
+    t = t.replace(Regex(":\\d+(?::\\d+)?$"), "").trimEnd('.')
+    if ('*' in t || "://" in t || !FILE_EXT.containsMatchIn(t)) return null
+    return t.takeIf { it.substringAfterLast('/').substringBeforeLast('.').isNotEmpty() }
+}
+
+fun isImagePath(path: String) = Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(path)
+fun isMarkdownPath(path: String) = path.endsWith(".md", ignoreCase = true)
+
+// Rows are rebuilt on every update while Claude works; rescanning the whole history would stall the UI.
+private val pathCache = object : LinkedHashMap<Pair<Int, String>, List<String>>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: Map.Entry<Pair<Int, String>, List<String>>) = size > 600
+}
+
+private fun cachedFilePaths(text: String, maxImages: Int, maxDocs: Int): List<String> = synchronized(pathCache) {
+    pathCache.getOrPut(maxImages to text) { detectFilePaths(text, maxImages, maxDocs) }
+}
+
+fun detectFilePaths(text: String, maxImages: Int, maxDocs: Int): List<String> {
+    val clean = URL_RE.replace(text) { " ".repeat(it.value.length) }
+    val found = mutableListOf<Pair<Int, String>>()
+    val rest = StringBuilder(clean)
+    for (m in QUOTED_RE.findAll(clean)) {
+        val content = (1..4).firstNotNullOf { m.groups[it]?.value }
+        val path = acceptPath(content, bare = false) ?: continue
+        found += m.range.first to path
+        for (i in m.range) rest.setCharAt(i, ' ')
+    }
+    for (m in TOKEN_RE.findAll(rest)) acceptPath(m.value, bare = true)?.let { found += m.range.first to it }
+    var images = 0
+    var docs = 0
+    val out = LinkedHashSet<String>()
+    for ((_, p) in found.sortedBy { it.first }) {
+        if (p in out) continue
+        if (isImagePath(p)) { if (images >= maxImages) continue; images++ } else { if (docs >= maxDocs) continue; docs++ }
+        out += p
+    }
+    return out.toList()
+}
+
+fun middleEllipsis(name: String, max: Int): String {
+    if (name.length <= max) return name
+    val dot = name.lastIndexOf('.')
+    val ext = if (dot > 0 && name.length - dot <= max / 2) name.substring(dot) else ""
+    val body = name.removeSuffix(ext)
+    val keep = max - ext.length - 1
+    if (keep <= 0) return name.take(max - 1) + "…"
+    val head = (keep + 1) / 2
+    return body.take(head) + "…" + body.takeLast(keep - head) + ext
+}
+
+private fun stripMarkdown(s: String): String = s
+    .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+    .replace(Regex("^\\s*(?:>|[-+*]|\\d+\\.)\\s+"), "")
+    .replace(Regex("[`*~]|^#+\\s*"), "")
+    .trim()
+
+/** First heading (skipping front matter and code blocks) and a ~120 char plain-text summary after it. */
+fun markdownPreview(text: String): Pair<String?, String> {
+    val lines = text.lines()
+    var i = 0
+    if (lines.firstOrNull()?.trim() == "---") {
+        val end = lines.drop(1).indexOfFirst { it.trim() == "---" || it.trim() == "..." }
+        if (end >= 0) i = end + 2
+    }
+    var title: String? = null
+    val para = mutableListOf<String>()
+    var inCode = false
+    while (i < lines.size) {
+        val line = lines[i++]
+        val trimmed = line.trim()
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) { inCode = !inCode; if (para.isNotEmpty()) break; continue }
+        if (inCode) continue
+        val heading = Regex("^#{1,6}\\s+(.+)$").find(trimmed)
+        if (heading != null) {
+            if (title == null) { title = heading.groupValues[1].trim().trimEnd('#').trim(); continue }
+            if (para.isNotEmpty()) break
+            continue
+        }
+        if (trimmed.isEmpty()) { if (para.isNotEmpty()) break else continue }
+        para += stripMarkdown(trimmed)
+    }
+    return title to para.joinToString(" ").take(120)
+}
+
+fun toolLabel(tool: ChatTool): String {
+    val prefix = when (tool.name.lowercase()) {
+        "read" -> "讀取檔案："
+        "edit", "write" -> "修改檔案："
+        "bash" -> "執行指令："
+        "repl" -> "執行腳本："
+        else -> ""
+    }
+    val detail = tool.summary.ifBlank { tool.name }
+    return when (tool.state) {
+        ChatToolState.RUNNING -> if (prefix.isEmpty()) "正在執行：$detail" else "正在$prefix$detail"
+        ChatToolState.WAITING -> "等你許可：" + prefix.ifEmpty { tool.name }.trimEnd('：')
+        else -> prefix + detail
+    }
+}
+
+fun composeMessage(text: String, paths: List<String>): String =
+    (listOfNotNull(text.trimEnd().takeIf { it.isNotBlank() }) + paths).joinToString("\n")
+
+fun defaultChatMode(surface: SurfaceInfo): Boolean = surface.agentKind == "claude" &&
+    surface.agentStatus() in setOf(SurfaceAgentStatus.WORKING, SurfaceAgentStatus.NEEDS_INPUT, SurfaceAgentStatus.IDLE)

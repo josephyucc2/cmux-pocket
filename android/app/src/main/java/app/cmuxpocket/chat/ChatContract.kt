@@ -1,0 +1,106 @@
+package app.cmuxpocket.chat
+
+import android.net.Uri
+import app.cmuxpocket.ui.SurfaceAgentStatus
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** One transcript event as the Gateway sends it (`chat.history` / `chat.update`). */
+@Serializable
+data class ChatItem(
+    val id: String,
+    /** `user`, `text`, `thinking`, `tool` or `tool_result`; anything else is ignored. */
+    val kind: String,
+    val text: String? = null,
+    val seconds: Int? = null,
+    @SerialName("tool_id") val toolId: String? = null,
+    val name: String? = null,
+    val summary: String? = null,
+    val input: String? = null,
+    val ok: Boolean = true,
+    /** Line count of the untruncated tool result. */
+    val lines: Int = 0,
+)
+
+@Serializable
+data class ChatOption(val key: String, val label: String)
+
+@Serializable
+data class ChatPrompt(
+    @SerialName("prompt_id") val promptId: String,
+    val question: String,
+    /** The dialog's title and content (command, tool call, URL, diff) the answer approves. */
+    val body: String = "",
+    val options: List<ChatOption>,
+)
+
+enum class ChatToolState { DONE, FAILED, RUNNING, WAITING, STOPPED }
+
+data class ChatTool(
+    val id: String,
+    val name: String,
+    val summary: String,
+    val input: String,
+    val state: ChatToolState,
+    val result: String? = null,
+    val resultLines: Int = 0,
+)
+
+/** One visible row of the conversation, oldest first in [ChatUiState.rows]. */
+sealed interface ChatRow {
+    val key: String
+
+    data class User(override val key: String, val text: String, val pending: Boolean = false) : ChatRow
+    data class Assistant(override val key: String, val markdown: String, val files: List<String>) : ChatRow
+    data class Thinking(override val key: String, val seconds: Int?, val text: String) : ChatRow
+    /** One tool, or a merged run of consecutive tools. */
+    data class Tools(override val key: String, val tools: List<ChatTool>, val files: List<String>) : ChatRow
+}
+
+data class ChatAttachment(
+    val id: String,
+    val name: String,
+    val uri: Uri,
+    /** Absolute path on the Mac once uploaded; null while uploading. */
+    val remotePath: String? = null,
+)
+
+data class ChatUiState(
+    val surfaceId: String? = null,
+    val loading: Boolean = true,
+    /** False when the surface has no Claude session. */
+    val hasSession: Boolean = false,
+    val status: SurfaceAgentStatus = SurfaceAgentStatus.UNKNOWN,
+    val rows: List<ChatRow> = emptyList(),
+    /** True while the user must answer a menu: show the card, disable the composer. */
+    val awaitingChoice: Boolean = false,
+    /** Parsed menu; null while [awaitingChoice] means "could not read it, use the terminal". */
+    val prompt: ChatPrompt? = null,
+    /** An answer was sent; option buttons stay disabled until the next menu read. */
+    val answering: Boolean = false,
+    val draft: String = "",
+    val attachments: List<ChatAttachment> = emptyList(),
+    val sending: Boolean = false,
+    /** One-shot message for a toast; clear with [ChatActions.consumeError]. */
+    val error: String? = null,
+) {
+    val canSend: Boolean
+        get() = !awaitingChoice && !sending && (draft.isNotBlank() || attachments.isNotEmpty()) &&
+            attachments.all { it.remotePath != null }
+}
+
+/** Everything the chat screens may ask for. Drafts and attachments are kept per surface. */
+interface ChatActions {
+    val state: StateFlow<ChatUiState>
+    fun setDraft(text: String)
+    fun send()
+    /** Sends Escape to the surface. */
+    fun stop()
+    fun answer(option: ChatOption)
+    fun attach(name: String, uri: Uri)
+    fun removeAttachment(id: String)
+    fun consumeError()
+    /** Reads a file from the Mac; null when it is missing, refused or the connection failed. */
+    suspend fun readFile(path: String): ByteArray?
+}

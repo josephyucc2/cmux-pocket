@@ -97,6 +97,7 @@ data class SurfaceInfo(
     @SerialName("pane_id") val paneId: String? = null,
     @SerialName("tab_index") val tabIndex: Int = 0,
     @SerialName("agent_state") val agentState: String? = null,
+    @SerialName("agent_kind") val agentKind: String? = null,
     @SerialName("attention") val attention: Boolean = false,
     @SerialName("dead") val dead: Boolean = false,
     @SerialName("cwd") val cwd: String? = null

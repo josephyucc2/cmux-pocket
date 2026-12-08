@@ -1,0 +1,433 @@
+package app.cmuxpocket.chat
+
+import android.net.Uri
+import app.cmuxpocket.ui.SurfaceAgentStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.Base64
+import java.util.UUID
+
+@Serializable
+private data class HistoryResult(
+    @SerialName("surface_id") val surfaceId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    val items: List<ChatItem> = emptyList(),
+    val cursor: String? = null,
+    val reset: Boolean = false,
+)
+
+private class Pend(val text: String, val textless: Boolean)
+
+/** Everything remembered per surface; the UI only ever sees the current one. */
+private class SurfaceChat {
+    var items: List<ChatItem> = emptyList()
+    var cursor: String? = null
+    var sessionId: String? = null
+    var hasSession = false
+    var loaded = false
+    var draft = ""
+    var attachments: List<ChatAttachment> = emptyList()
+    var pending: List<Pend> = emptyList()
+    var rows: List<ChatRow> = emptyList()
+    var sending = false
+    var awaiting = false
+    var prompt: ChatPrompt? = null
+    var answering = false
+}
+
+private const val UPLOAD_CHUNK = 1_048_576
+private const val UPLOAD_LIMIT = 20L * 1_048_576
+private const val MAX_ITEMS = 5_000
+private const val READ_CHUNK = 512 * 1024
+
+private fun readFully(input: InputStream, buf: ByteArray): Int {
+    var n = 0
+    while (n < buf.size) {
+        val r = input.read(buf, n, buf.size - n)
+        if (r < 0) break
+        n += r
+    }
+    return n
+}
+
+/** All state is touched on [scope]'s dispatcher only; file IO hops to [io]. */
+class ChatController(
+    private val scope: CoroutineScope,
+    private val callRpc: suspend (method: String, params: JsonObject, timeoutMillis: Long) -> JsonElement,
+    updates: Flow<JsonObject>,
+    private val openStream: (Uri) -> InputStream?,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : ChatActions {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val surfaces = HashMap<String, SurfaceChat>()
+    private val inputMutex = Mutex()
+    private val uploadJobs = HashMap<String, Job>()
+    private var cur: String? = null
+    private var status = SurfaceAgentStatus.UNKNOWN
+    private var active = false
+    private var error: String? = null
+    private var loadJob: Job? = null
+    private var unwatchJob: Job? = null
+    private var promptJob: Job? = null
+
+    private val _state = MutableStateFlow(ChatUiState())
+    override val state: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    init {
+        scope.launch {
+            updates.collect { obj ->
+                val sid = obj["surface_id"]?.jsonPrimitive?.contentOrNull
+                if (sid == null || sid != cur) return@collect
+                runCatching { json.decodeFromJsonElement(HistoryResult.serializer(), obj) }
+                    .onSuccess { applyHistory(sid, it) }
+            }
+        }
+    }
+
+    private fun chatOf(sid: String) = surfaces.getOrPut(sid) { SurfaceChat() }
+
+    fun bind(surfaceId: String?, connected: Boolean, visible: Boolean, status: SurfaceAgentStatus) {
+        val changed = surfaceId != cur
+        val wasActive = active
+        val wasNeeds = this.status == SurfaceAgentStatus.NEEDS_INPUT
+        if (changed) {
+            cur?.let { clearPrompt(chatOf(it)) }
+            cur = surfaceId
+        }
+        this.status = status
+        active = surfaceId != null && connected && visible
+        val s = surfaceId?.let { chatOf(it) }
+        val needs = status == SurfaceAgentStatus.NEEDS_INPUT
+        if (s != null) {
+            if (!needs) clearPrompt(s) else if (changed || !wasNeeds) { s.awaiting = true; s.prompt = null }
+            refreshRows(s)
+        }
+        if (!active || changed || !wasActive) { loadJob?.cancel(); loadJob = null }
+        // Leaving the chat view: the Gateway stops polling the transcript for this connection.
+        if (wasActive && !active && connected) unwatchJob = scope.launch {
+            try { callRpc("chat.unwatch", buildJsonObject {}, 5_000) } catch (e: CancellationException) { throw e } catch (e: Exception) {}
+        }
+        if (!active || changed || !wasActive || needs != wasNeeds) { promptJob?.cancel(); promptJob = null }
+        if (active && surfaceId != null) {
+            // The unwatch must land before the next chat.history, or it would cancel the new watch.
+            if (loadJob == null) loadJob = scope.launch { unwatchJob?.join(); loadLoop(surfaceId) }
+            // [send] can discover a menu before the agent state catches up, so follow either signal.
+            if (promptJob == null) promptJob = scope.launch {
+                while (true) {
+                    if (this@ChatController.status == SurfaceAgentStatus.NEEDS_INPUT || chatOf(surfaceId).awaiting) readPrompt(surfaceId)
+                    delay(2_000)
+                }
+            }
+        }
+        publish()
+    }
+
+    private fun clearPrompt(s: SurfaceChat) { s.awaiting = false; s.prompt = null; s.answering = false }
+
+    private suspend fun loadLoop(sid: String) {
+        while (true) {
+            try {
+                val after = chatOf(sid).cursor
+                val r = callRpc("chat.history", buildJsonObject {
+                    put("surface_id", sid)
+                    if (after != null) put("after", after)
+                }, 10_000)
+                applyHistory(sid, json.decodeFromJsonElement(HistoryResult.serializer(), r))
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                delay(3_000)
+            }
+        }
+    }
+
+    private fun squash(s: String) = s.trim().replace(Regex("\\s+"), " ")
+
+    private fun applyHistory(sid: String, r: HistoryResult) {
+        val s = chatOf(sid)
+        val sameSession = r.sessionId == s.sessionId
+        val oldIds = s.items.mapTo(HashSet()) { it.id }
+        val fresh = if (r.reset && !sameSession) r.items else r.items.filter { it.id !in oldIds }
+        s.items = mergeChatItems(s.items, r.items, r.reset).takeLast(MAX_ITEMS)
+        s.pending = if (r.reset && !sameSession) emptyList() else dropMatched(s.pending, fresh)
+        s.sessionId = r.sessionId
+        s.hasSession = r.sessionId != null
+        s.cursor = r.cursor
+        s.loaded = true
+        refreshRows(s)
+        if (sid == cur) publish()
+    }
+
+    private fun dropMatched(pending: List<Pend>, fresh: List<ChatItem>): List<Pend> {
+        val left = pending.toMutableList()
+        for (item in fresh.filter { it.kind == "user" }) {
+            val text = squash(item.text.orEmpty())
+            val hit = left.indexOfFirst { if (it.textless) true else text.contains(squash(it.text).take(40)) }
+            if (hit >= 0) left.removeAt(hit)
+        }
+        return left
+    }
+
+    private fun refreshRows(s: SurfaceChat) {
+        s.rows = buildChatRows(s.items, status, s.pending.map { it.text })
+    }
+
+    private fun publish() {
+        val sid = cur
+        val s = sid?.let { surfaces[it] }
+        _state.value = if (sid == null || s == null) ChatUiState(loading = false, error = error) else ChatUiState(
+            surfaceId = sid, loading = !s.loaded, hasSession = s.hasSession, status = status, rows = s.rows,
+            awaitingChoice = s.awaiting, prompt = s.prompt, answering = s.answering, draft = s.draft,
+            attachments = s.attachments, sending = s.sending, error = error,
+        )
+    }
+
+    private fun fail(message: String) { error = message; publish() }
+
+    private suspend fun readPrompt(sid: String, afterAnswer: Boolean = false) {
+        val s = chatOf(sid)
+        var prompt: ChatPrompt? = null
+        var ready = false
+        try {
+            val r = callRpc("chat.prompt", buildJsonObject { put("surface_id", sid) }, 5_000).jsonObject
+            (r["prompt"] as? JsonObject)?.let { prompt = json.decodeFromJsonElement(ChatPrompt.serializer(), it) }
+            ready = r["input_ready"]?.jsonPrimitive?.booleanOrNull == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            prompt = null; ready = false
+        }
+        // A read that started before the answer still shows the old menu; it must not re-enable the buttons.
+        if (sid != cur || (s.answering && !afterAnswer)) return
+        // An agent flagged "needs input" that is really at the normal prompt must not lock the composer.
+        s.awaiting = prompt != null || (!ready && status == SurfaceAgentStatus.NEEDS_INPUT)
+        s.prompt = prompt
+        s.answering = false
+        publish()
+    }
+
+    override fun setDraft(text: String) {
+        val sid = cur ?: return
+        chatOf(sid).draft = text
+        publish()
+    }
+
+    override fun consumeError() { error = null; publish() }
+
+    override fun answer(option: ChatOption) {
+        val sid = cur ?: return
+        val s = chatOf(sid)
+        if (s.answering || !s.awaiting) return
+        s.answering = true
+        val promptId = s.prompt?.promptId
+        publish()
+        scope.launch {
+            inputMutex.withLock {
+                try {
+                    callRpc("chat.answer", buildJsonObject {
+                        put("surface_id", sid); put("key", option.key); if (promptId != null) put("prompt_id", promptId)
+                    }, 5_000)
+                    delay(500)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    fail("選單已變動，請再看一次")
+                }
+            }
+            readPrompt(sid, afterAnswer = true)
+        }
+    }
+
+    override fun stop() {
+        val sid = cur ?: return
+        scope.launch {
+            inputMutex.withLock {
+                try { sendInput(sid, "\u001b", "key") } catch (e: CancellationException) { throw e } catch (e: Exception) { fail("停止失敗") }
+            }
+        }
+    }
+
+    private suspend fun sendInput(sid: String, text: String, kind: String) {
+        callRpc("mobile.terminal.input", buildJsonObject {
+            put("surface_id", sid); put("text", text); put("input_kind", kind); put("client_id", "android-client")
+        }, 5_000)
+    }
+
+    override fun send() {
+        val sid = cur ?: return
+        if (!_state.value.canSend) return
+        val s = chatOf(sid)
+        val draft = s.draft
+        val sent = s.attachments
+        val message = composeMessage(draft, sent.mapNotNull { it.remotePath })
+        s.sending = true
+        publish()
+        scope.launch {
+            try {
+                inputMutex.withLock { deliver(sid, s, draft, sent, message) }
+            } finally {
+                s.sending = false
+                publish()
+            }
+        }
+    }
+
+    private suspend fun deliver(sid: String, s: SurfaceChat, draft: String, sent: List<ChatAttachment>, message: String) {
+        val r = try {
+            callRpc("chat.prompt", buildJsonObject { put("surface_id", sid) }, 5_000).jsonObject
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return fail("無法確認終端狀態，訊息還沒送出")
+        }
+        val prompt = (r["prompt"] as? JsonObject)?.let { json.decodeFromJsonElement(ChatPrompt.serializer(), it) }
+        val ready = r["input_ready"]?.jsonPrimitive?.booleanOrNull == true
+        // Enter would pick the menu's default option, so never type while a menu may be open.
+        if (prompt != null) {
+            s.awaiting = true
+            s.prompt = prompt
+            return fail("Claude 正在等你選擇，訊息還沒送出")
+        }
+        // The agent state lags the screen by seconds, so an unreadable screen may be an unparsed menu.
+        if (!ready) return fail("終端現在不是輸入狀態，訊息還沒送出，請到終端確認")
+        try {
+            sendInput(sid, message, "text")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return fail("送出失敗，訊息還在輸入框")
+        }
+        delay(250)
+        var enterFailed = false
+        try {
+            sendInput(sid, "\r", "key")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            enterFailed = true
+        }
+        if (s.draft == draft) s.draft = ""
+        val sentIds = sent.mapTo(HashSet()) { it.id }
+        s.attachments = s.attachments.filterNot { it.id in sentIds }
+        if (enterFailed) return fail("文字已送到終端，但沒有按到 Enter，請到終端確認")
+        s.pending = s.pending + Pend(message, draft.isBlank())
+        refreshRows(s)
+    }
+
+    override fun attach(name: String, uri: Uri) {
+        val sid = cur ?: return
+        val s = chatOf(sid)
+        val id = UUID.randomUUID().toString()
+        s.attachments = s.attachments + ChatAttachment(id, name, uri)
+        publish()
+        uploadJobs[id] = scope.launch {
+            try {
+                val stream = withContext(io) { openStream(uri) }
+                if (stream == null) { dropAttachment(sid, id); return@launch fail("讀不到檔案：$name") }
+                upload(sid, id, name, stream)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TooBigException) {
+                dropAttachment(sid, id); fail("檔案超過 20 MB")
+            } catch (e: Exception) {
+                dropAttachment(sid, id); fail("上傳失敗：$name")
+            } finally {
+                uploadJobs.remove(id)
+            }
+        }
+    }
+
+    private class TooBigException : Exception()
+
+    private fun dropAttachment(sid: String, id: String) {
+        val s = chatOf(sid)
+        s.attachments = s.attachments.filterNot { it.id == id }
+        if (sid == cur) publish()
+    }
+
+    /** Streams [input] to the Mac in 1 MB chunks; the first reply's path is passed back to append. */
+    internal suspend fun upload(sid: String, id: String, name: String, input: InputStream) {
+        var path: String? = null
+        var total = 0L
+        val buf = ByteArray(UPLOAD_CHUNK)
+        input.use {
+            while (true) {
+                val n = withContext(io) { readFully(it, buf) }
+                if (n == 0 && path != null) break
+                total += n
+                if (total > UPLOAD_LIMIT) throw TooBigException()
+                val prev = path
+                val data = withContext(io) { Base64.getEncoder().encodeToString(buf.copyOf(n)) }
+                val r = callRpc("file.upload", buildJsonObject {
+                    put("surface_id", sid); put("name", name); put("data_base64", data)
+                    prev?.let { p -> put("path", p) }
+                }, 60_000).jsonObject
+                path = r["path"]!!.jsonPrimitive.content
+                if (n < UPLOAD_CHUNK) break
+            }
+        }
+        val s = chatOf(sid)
+        s.attachments = s.attachments.map { if (it.id == id) it.copy(remotePath = path) else it }
+        if (sid == cur) publish()
+    }
+
+    override fun removeAttachment(id: String) {
+        uploadJobs.remove(id)?.cancel()
+        val sid = cur ?: return
+        dropAttachment(sid, id)
+    }
+
+    override suspend fun readFile(path: String): ByteArray? {
+        val sid = cur ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            var size = -1L
+            while (true) {
+                val r = callRpc("file.read", buildJsonObject {
+                    put("surface_id", sid); put("path", path); put("offset", out.size()); put("length", READ_CHUNK)
+                }, 30_000).jsonObject
+                val sz = r["size"]?.jsonPrimitive?.longOrNull ?: return null
+                if (size >= 0 && sz != size) return null
+                size = sz
+                if (out.size() >= size) break
+                val b64 = r["data_base64"]?.jsonPrimitive?.contentOrNull ?: return null
+                val data = withContext(io) { Base64.getDecoder().decode(b64) }
+                if (data.isEmpty()) return null
+                out.write(data)
+                if (out.size() >= size) break
+            }
+            out.toByteArray()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+}

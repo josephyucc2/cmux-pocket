@@ -1,6 +1,9 @@
 package app.cmuxpocket.ui
 
+import android.net.Uri
 import app.cmuxpocket.R
+import app.cmuxpocket.chat.ChatController
+import app.cmuxpocket.chat.defaultChatMode
 import app.cmuxpocket.engine.*
 import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.protocol.AgentSessionCompleted
@@ -167,6 +170,57 @@ class TerminalViewModel : ViewModel() {
     private var pendingNotificationWorkspaceId: String? = null
     private var pendingNotificationSurfaceId: String? = null
     private val phraseSendMutex = Mutex()
+
+    /** Set by MainActivity so chat attachments can be read through its content resolver. */
+    var attachmentReader: (Uri) -> java.io.InputStream? = { null }
+
+    val chat = ChatController(
+        scope = viewModelScope,
+        callRpc = { method, params, timeout -> wsClient.callRpc(method, params, timeout) },
+        updates = wsClient.chatUpdates,
+        openStream = { uri -> attachmentReader(uri) },
+    )
+
+    // Capabilities are cleared on disconnect; keep the last known answer so the screen does not flip.
+    private val _chatSupported = MutableStateFlow(false)
+    val chatSupported: StateFlow<Boolean> = _chatSupported.asStateFlow()
+    private val chatModes = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val chatForeground = MutableStateFlow(true)
+
+    val chatMode: StateFlow<Boolean> = combine(_selectedSurfaceId, chatModes, _chatSupported) { sid, modes, supported ->
+        supported && sid != null && modes[sid] == true
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun setChatMode(enabled: Boolean) {
+        val sid = _selectedSurfaceId.value ?: return
+        chatModes.update { it + (sid to enabled) }
+    }
+
+    fun setChatForeground(foreground: Boolean) { chatForeground.value = foreground }
+
+    private fun findSurface(workspaces: List<WorkspaceInfo>, sid: String?): SurfaceInfo? =
+        sid?.let { id -> workspaces.asSequence().flatMap { it.surfaces }.firstOrNull { it.id == id } }
+
+    init {
+        viewModelScope.launch {
+            _gatewayCapabilities.collect { caps -> if (caps.isNotEmpty()) _chatSupported.value = "chat.v1" in caps }
+        }
+        viewModelScope.launch {
+            combine(_selectedSurfaceId, _workspaces) { sid, ws -> sid to findSurface(ws, sid) }.collect { (sid, surface) ->
+                if (sid != null && surface != null && sid !in chatModes.value) {
+                    chatModes.update { it + (sid to defaultChatMode(surface)) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            val status = combine(_workspaces, _selectedSurfaceId) { ws, sid ->
+                findSurface(ws, sid)?.agentStatus() ?: SurfaceAgentStatus.UNKNOWN
+            }.distinctUntilChanged()
+            combine(_selectedSurfaceId, _syncPhase, chatMode, chatForeground, status) { sid, phase, mode, fg, st ->
+                chat.bind(sid, phase == AppSyncPhase.READY, mode && fg, st)
+            }.collect {}
+        }
+    }
 
     init {
         // 1. Collect RenderGrid delta/full frames, validate consistency and route

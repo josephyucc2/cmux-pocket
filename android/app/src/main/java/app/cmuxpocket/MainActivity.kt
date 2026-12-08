@@ -41,6 +41,10 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import app.cmuxpocket.chat.ui.ChatScreen
+import app.cmuxpocket.chat.ui.ModeSwitch
 
 class MainActivity : ComponentActivity() {
 
@@ -98,6 +102,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        viewModel.attachmentReader = { uri -> applicationContext.contentResolver.openInputStream(uri) }
         handleDeepLinkIntent(intent)
         handleNotificationIntent(intent)
         syncFloatingWindowSettings()
@@ -135,6 +140,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewModel.setChatForeground(true)
         refreshForegroundMode()
     }
 
@@ -259,6 +265,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStop() {
         viewModel.releaseAllPhoneWidths()
+        viewModel.setChatForeground(false)
         super.onStop()
         refreshForegroundMode()
     }
@@ -561,6 +568,27 @@ fun CmuxApp(
     }
     var terminalInputView by remember { mutableStateOf<TerminalInputView?>(null) }
     val context = LocalContext.current
+    val chatSupported by viewModel.chatSupported.collectAsState()
+    val chatMode by viewModel.chatMode.collectAsState()
+    val chatActive = chatSupported && chatMode
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Typing must reach the composer in chat and never leak into the terminal; switching either way drops the keyboard.
+    LaunchedEffect(chatActive) {
+        terminalInputView?.clearInputTarget()
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+    val chatTitle = (activeSurfaces.firstOrNull { it.id == selectedSurfaceId } ?: activeSurfaces.firstOrNull())?.displayTitle.orEmpty()
+    val chatScreen: @Composable () -> Unit = {
+        ChatScreen(
+            actions = viewModel.chat,
+            title = chatTitle,
+            connected = status == ConnectionStatus.CONNECTED,
+            onOpenDrawer = { showSessionSurfaceDrawer = true },
+            onShowTerminal = { viewModel.setChatMode(false) },
+        )
+    }
 
     // Completion feedback for the foreground: a pulse for the session on screen, a capsule for
     // every other one. While the app is backgrounded MainActivity posts a system notification
@@ -736,6 +764,9 @@ fun CmuxApp(
                         modifier = Modifier.statusBarsPadding()
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                      if (chatActive) {
+                        chatScreen()
+                      } else {
                         TerminalStage(
                             surfaces = activeSurfaces,
                             screenStateFlow = viewModel.activeScreenState,
@@ -770,17 +801,21 @@ fun CmuxApp(
                         )
 
                         // D2 breadcrumb pill: same entry point in landscape
-                        FloatingIslandPill(
-                            connectionStatus = status,
-                            activeWorkspace = activeWorkspace,
-                            activeSurface = activeSurfaces.firstOrNull { it.id == selectedSurfaceId } ?: activeSurfaces.firstOrNull(),
-                            surfaceCount = activeSurfaces.size,
-                            onClick = { showSessionSurfaceDrawer = true },
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .statusBarsPadding()
-                                .padding(top = 8.dp)
-                        )
+                        PillWithModeSwitch(
+                            chatSupported = chatSupported,
+                            onChat = { viewModel.setChatMode(true) },
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        ) { pillModifier ->
+                            FloatingIslandPill(
+                                connectionStatus = status,
+                                activeWorkspace = activeWorkspace,
+                                activeSurface = activeSurfaces.firstOrNull { it.id == selectedSurfaceId } ?: activeSurfaces.firstOrNull(),
+                                surfaceCount = activeSurfaces.size,
+                                onClick = { showSessionSurfaceDrawer = true },
+                                modifier = pillModifier
+                            )
+                        }
+                      }
 
                         SessionCompletionBannerHost(
                             notice = activeCompletion,
@@ -789,7 +824,7 @@ fun CmuxApp(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .statusBarsPadding()
-                                .padding(top = 52.dp)
+                                .padding(top = if (chatActive) 64.dp else 52.dp)
                         )
 
                         NotificationBlockedBanner(
@@ -799,11 +834,11 @@ fun CmuxApp(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .statusBarsPadding()
-                                .padding(top = 100.dp)
+                                .padding(top = if (chatActive) 112.dp else 100.dp)
                         )
                     }
 
-                    AccessoryKeyboardBar(
+                    if (!chatActive) AccessoryKeyboardBar(
                         onSendKey = accessorySendKey,
                         onOpenKeyboardPanel = accessoryOpenKeyboardPanel,
                         keys = accessoryKeys,
@@ -811,6 +846,22 @@ fun CmuxApp(
                         onSettingsClick = accessoryOpenSettings
                     )
                 }
+            }
+        } else if (chatActive) {
+            Box(Modifier.fillMaxSize().background(theme.background)) {
+                chatScreen()
+                SessionCompletionBannerHost(
+                    notice = activeCompletion,
+                    extraCount = (completionQueue.size - 1).coerceAtLeast(0),
+                    onOpen = openCompletion,
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
+                )
+                NotificationBlockedBanner(
+                    delivery = notificationBlock,
+                    onOpenSettings = onOpenNotificationSettings,
+                    onDismiss = onDismissNotificationBlock,
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 112.dp)
+                )
             }
         } else {
             // PORTRAIT LAYOUT: Proposal C (Terminal Pure · 极致沉浸悬浮岛)
@@ -867,17 +918,20 @@ fun CmuxApp(
                     )
 
                     // Minimalist frosted Floating Island Pill overlaid at top center
-                    FloatingIslandPill(
-                        connectionStatus = status,
-                        activeWorkspace = activeWorkspace,
-                        activeSurface = activeSurfaces.firstOrNull { it.id == selectedSurfaceId } ?: activeSurfaces.firstOrNull(),
-                        surfaceCount = activeSurfaces.size,
-                        onClick = { showSessionSurfaceDrawer = true },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(top = 8.dp)
-                    )
+                    PillWithModeSwitch(
+                        chatSupported = chatSupported,
+                        onChat = { viewModel.setChatMode(true) },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    ) { pillModifier ->
+                        FloatingIslandPill(
+                            connectionStatus = status,
+                            activeWorkspace = activeWorkspace,
+                            activeSurface = activeSurfaces.firstOrNull { it.id == selectedSurfaceId } ?: activeSurfaces.firstOrNull(),
+                            surfaceCount = activeSurfaces.size,
+                            onClick = { showSessionSurfaceDrawer = true },
+                            modifier = pillModifier
+                        )
+                    }
 
                     SessionCompletionBannerHost(
                         notice = activeCompletion,
@@ -1115,4 +1169,28 @@ fun CmuxApp(
         }
     }
 
+}
+
+/**
+ * The terminal's top pill. With chat available the "Chat | Terminal" switch shares its row: the
+ * pill centres in the remaining width. Without chat the layout is exactly the old pill-only one.
+ */
+@Composable
+private fun PillWithModeSwitch(
+    chatSupported: Boolean,
+    onChat: () -> Unit,
+    modifier: Modifier,
+    pill: @Composable (Modifier) -> Unit,
+) {
+    if (!chatSupported) {
+        pill(modifier.statusBarsPadding().padding(top = 8.dp))
+        return
+    }
+    Row(
+        modifier.fillMaxWidth().statusBarsPadding().padding(top = 4.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { pill(Modifier) }
+        ModeSwitch(chatSelected = false, onSelect = { if (it) onChat() })
+    }
 }

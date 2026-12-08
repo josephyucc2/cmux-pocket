@@ -42,6 +42,15 @@ impl SurfaceIdentityMap {
         self.inner.lock().get(uuid).cloned()
     }
 
+    /// Resolves a surface ref back to its durable UUID.
+    pub fn uuid_for(&self, surface_ref: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .iter()
+            .find(|(_, r)| r.as_str() == surface_ref)
+            .map(|(u, _)| u.clone())
+    }
+
     /// Number of mapped surfaces (test helper).
     pub fn len(&self) -> usize {
         self.inner.lock().len()
@@ -78,6 +87,8 @@ mod tests {
 
         assert_eq!(map.resolve("UUID-A").as_deref(), Some("surface:1"));
         assert_eq!(map.resolve("UUID-B"), None);
+        assert_eq!(map.uuid_for("surface:1").as_deref(), Some("UUID-A"));
+        assert_eq!(map.uuid_for("surface:9"), None);
     }
 
     #[test]

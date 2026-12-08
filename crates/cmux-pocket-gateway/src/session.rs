@@ -10,6 +10,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{error, warn};
 
+use crate::chat::ChatWatch;
 use crate::error::GatewayError;
 
 /// Type of control message to be delivered via the FIFO control lane.
@@ -39,6 +40,10 @@ pub struct SessionState {
     pub focus_generation: u64,
     pub subscribed_topics: HashSet<String>,
     pub latest_render_frame: Option<RenderSlot>,
+    /// The chat transcript this connection follows, tagged with a generation
+    /// so a poll that started before a newer `chat.history` is discarded.
+    pub chat_watch: Option<(u64, ChatWatch)>,
+    pub chat_watch_generation: u64,
 }
 
 /// Manages one connected client session with dual-lane WebSocket scheduling:
@@ -105,6 +110,37 @@ impl ClientSession {
             guard.active_surface_id = surface_id;
             guard.focus_generation = guard.focus_generation.wrapping_add(1);
             guard.latest_render_frame = None;
+        }
+    }
+
+    /// Starts following a chat transcript, replacing any previous watch.
+    pub fn set_chat_watch(&self, watch: ChatWatch) {
+        let mut guard = self.state.lock();
+        guard.chat_watch_generation = guard.chat_watch_generation.wrapping_add(1);
+        guard.chat_watch = Some((guard.chat_watch_generation, watch));
+    }
+
+    /// Stops following any chat transcript (the phone left the chat view).
+    pub fn clear_chat_watch(&self) {
+        let mut guard = self.state.lock();
+        guard.chat_watch_generation = guard.chat_watch_generation.wrapping_add(1);
+        guard.chat_watch = None;
+    }
+
+    /// The current chat watch and its generation.
+    pub fn chat_watch(&self) -> Option<(u64, ChatWatch)> {
+        self.state.lock().chat_watch.clone()
+    }
+
+    /// Stores new watch state only if the watch was not replaced since `generation`.
+    pub fn update_chat_watch(&self, generation: u64, watch: ChatWatch) -> bool {
+        let mut guard = self.state.lock();
+        match guard.chat_watch.as_mut() {
+            Some((g, w)) if *g == generation => {
+                *w = watch;
+                true
+            }
+            _ => false,
         }
     }
 

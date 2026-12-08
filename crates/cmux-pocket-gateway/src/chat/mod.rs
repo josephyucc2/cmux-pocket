@@ -1,0 +1,220 @@
+//! Claude chat view: transcript history / live updates, menu detection, files.
+
+pub mod files;
+pub mod menu;
+pub mod transcript;
+
+use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, CmuxError};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::time::{sleep, timeout};
+use tracing::debug;
+
+use crate::identity::SurfaceIdentityMap;
+use crate::session::ClientSession;
+use transcript::{read_chat, Cursor, ReadOut};
+
+/// How often each watching connection's transcript file is checked.
+const FILE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the surface's Claude session is re-resolved (spawns cmux).
+const SESSION_RESOLVE_INTERVAL: Duration = Duration::from_secs(5);
+/// One connection's poll must never stall the others for long.
+const CLIENT_POLL_BUDGET: Duration = Duration::from_secs(20);
+
+/// What one connection is following, as of the last read.
+#[derive(Debug, Clone)]
+pub struct ChatWatch {
+    /// The surface id exactly as the client sent it.
+    pub surface_id: String,
+    pub session_id: Option<String>,
+    pub transcript_path: Option<PathBuf>,
+    /// Where the last delivered transcript read stopped.
+    pub cursor: Cursor,
+    pub resolved_at: Instant,
+}
+
+/// Finds the durable UUID of a surface given a `surface:N` ref or a UUID.
+async fn resolve_uuid(
+    backend: &Arc<dyn CmuxBackend>,
+    identity: &SurfaceIdentityMap,
+    surface_id: &str,
+) -> Result<Option<String>, CmuxError> {
+    if uuid::Uuid::parse_str(surface_id).is_ok() {
+        return Ok(Some(surface_id.to_string()));
+    }
+    if let Some(uuid) = identity.uuid_for(surface_id) {
+        return Ok(Some(uuid));
+    }
+    // The tree poller has not mapped it yet (just after startup).
+    let workspaces = backend.list_workspaces().await?;
+    Ok(workspaces
+        .iter()
+        .flat_map(|w| &w.surfaces)
+        .find(|s| s.id == surface_id)
+        .and_then(|s| s.surface_uuid.clone()))
+}
+
+/// The Claude session active on a surface, if any.
+pub async fn lookup_session(
+    backend: &Arc<dyn CmuxBackend>,
+    identity: &SurfaceIdentityMap,
+    surface_id: &str,
+) -> Result<Option<ClaudeSession>, CmuxError> {
+    match resolve_uuid(backend, identity, surface_id).await? {
+        Some(uuid) => backend.claude_session_for_uuid(&uuid).await,
+        None => Ok(None),
+    }
+}
+
+fn payload(surface_id: &str, session_id: Option<&str>, out: &ReadOut) -> Value {
+    json!({
+        "surface_id": surface_id,
+        "session_id": session_id,
+        "items": out.items,
+        "cursor": session_id.map(|s| format!("{s}:{}:{}", out.file_id, out.offset)),
+        "reset": out.reset,
+    })
+}
+
+fn cursor_of(out: &ReadOut) -> Cursor {
+    Cursor {
+        file_id: out.file_id,
+        offset: out.offset,
+    }
+}
+
+async fn read_blocking(path: PathBuf, after: Option<Cursor>) -> Result<ReadOut, CmuxError> {
+    tokio::task::spawn_blocking(move || read_chat(&path, after))
+        .await
+        .map_err(|e| CmuxError::unavailable(format!("transcript read failed: {e}")))?
+        .map_err(CmuxError::Io)
+}
+
+/// Builds the `chat.history` result and the watch state that follows it.
+pub async fn history(
+    backend: &Arc<dyn CmuxBackend>,
+    identity: &SurfaceIdentityMap,
+    surface_id: &str,
+    after: Option<&str>,
+) -> Result<(Value, ChatWatch), CmuxError> {
+    let session = lookup_session(backend, identity, surface_id).await?;
+    let mut watch = ChatWatch {
+        surface_id: surface_id.to_string(),
+        session_id: None,
+        transcript_path: None,
+        cursor: Cursor {
+            file_id: 0,
+            offset: 0,
+        },
+        resolved_at: Instant::now(),
+    };
+    let Some(session) = session else {
+        let out = ReadOut {
+            reset: true,
+            ..Default::default()
+        };
+        return Ok((payload(surface_id, None, &out), watch));
+    };
+    // The cursor only counts for the session it was issued for.
+    let after_cursor = after.and_then(|a| {
+        let mut parts = a.splitn(3, ':');
+        let (sid, file_id, offset) = (parts.next()?, parts.next()?, parts.next()?);
+        (sid == session.session_id).then_some(())?;
+        Some(Cursor {
+            file_id: file_id.parse().ok()?,
+            offset: offset.parse().ok()?,
+        })
+    });
+    let path = PathBuf::from(&session.transcript_path);
+    let out = read_blocking(path.clone(), after_cursor).await?;
+    watch.session_id = Some(session.session_id.clone());
+    watch.transcript_path = Some(path);
+    watch.cursor = cursor_of(&out);
+    Ok((payload(surface_id, Some(&session.session_id), &out), watch))
+}
+
+/// Checks one watching connection for new transcript content and pushes it.
+async fn poll_client(
+    backend: &Arc<dyn CmuxBackend>,
+    identity: &SurfaceIdentityMap,
+    client: &ClientSession,
+) {
+    let Some((generation, watch)) = client.chat_watch() else {
+        return;
+    };
+    let mut next = watch.clone();
+    let mut changed = false;
+    if watch.resolved_at.elapsed() >= SESSION_RESOLVE_INTERVAL {
+        // Failures back off too: keep the cached session and retry in 5 s.
+        next.resolved_at = Instant::now();
+        match lookup_session(backend, identity, &watch.surface_id).await {
+            Ok(session) => {
+                let new_id = session.as_ref().map(|s| s.session_id.clone());
+                changed = new_id != watch.session_id;
+                next.transcript_path = session.map(|s| PathBuf::from(s.transcript_path));
+                if changed {
+                    next.session_id = new_id;
+                    next.cursor = Cursor {
+                        file_id: 0,
+                        offset: 0,
+                    };
+                }
+            }
+            Err(e) => debug!("chat session lookup failed: {e}"),
+        }
+    }
+
+    let out = match next.transcript_path.clone() {
+        None if changed => ReadOut {
+            reset: true,
+            ..Default::default()
+        },
+        None => {
+            client.update_chat_watch(generation, next);
+            return;
+        }
+        Some(path) => match read_blocking(path, (!changed).then_some(next.cursor)).await {
+            Ok(out) => out,
+            Err(e) => {
+                debug!("chat transcript read failed: {e}");
+                client.update_chat_watch(generation, next);
+                return;
+            }
+        },
+    };
+    next.cursor = cursor_of(&out);
+    let session_id = next.session_id.clone();
+    let surface_id = next.surface_id.clone();
+    let push = changed || out.reset || !out.items.is_empty();
+    // A newer chat.history replaced the watch while we were reading: drop the result.
+    if client.update_chat_watch(generation, next) && push {
+        let data = payload(&surface_id, session_id.as_deref(), &out);
+        let _ = client
+            .enqueue_control(json!({"event": "chat.update", "data": data}), false)
+            .await;
+    }
+}
+
+pub struct ChatPoller;
+
+impl ChatPoller {
+    pub async fn run(
+        backend: Arc<dyn CmuxBackend>,
+        identity: SurfaceIdentityMap,
+        clients: Arc<Mutex<Vec<ClientSession>>>,
+    ) {
+        loop {
+            sleep(FILE_POLL_INTERVAL).await;
+            let list: Vec<ClientSession> = clients.lock().clone();
+            for client in list {
+                if client.is_authenticated() && !client.is_closed() {
+                    let _ = timeout(CLIENT_POLL_BUDGET, poll_client(&backend, &identity, &client))
+                        .await;
+                }
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use cmux_pocket_protocol::{BackendHealth, RenderGridFrame, SurfaceInfo, WorkspaceInfo};
 
+use crate::claude_session::ClaudeSession;
 use crate::error::CmuxError;
 use crate::events::CmuxEventStream;
 use crate::lifecycle::SurfaceAgentLifecycle;
@@ -150,6 +151,19 @@ pub trait CmuxBackend: Send + Sync {
         Err(CmuxError::unavailable(
             "agent lifecycle snapshot not supported",
         ))
+    }
+
+    /// Looks up the active Claude Code session of a surface by its durable UUID.
+    async fn claude_session_for_uuid(
+        &self,
+        _surface_uuid: &str,
+    ) -> Result<Option<ClaudeSession>, CmuxError> {
+        Err(CmuxError::unavailable("claude session lookup not supported"))
+    }
+
+    /// Reads the last `lines` lines of a surface's screen as plain text.
+    async fn read_screen_text(&self, _surface_id: &str, _lines: usize) -> Result<String, CmuxError> {
+        Err(CmuxError::unavailable("read_screen_text not supported"))
     }
 
     /// Creates a new workspace on the host.

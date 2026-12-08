@@ -264,6 +264,30 @@ pub fn rpc_scroll_args(surface_id: &str, delta_lines: f64, col: usize, row: usiz
     ]
 }
 
+/// Constructs arguments for `cmux sessions list --surface <uuid> --json`.
+///
+/// cmux only accepts the durable surface UUID here, not a `surface:N` ref.
+pub fn sessions_list_args(surface_uuid: &str) -> Vec<String> {
+    vec![
+        "sessions".to_string(),
+        "list".to_string(),
+        "--surface".to_string(),
+        surface_uuid.to_string(),
+        "--json".to_string(),
+    ]
+}
+
+/// Constructs arguments for `cmux read-screen --surface <surface_id> --lines <n>`.
+pub fn read_screen_lines_args(surface_id: &str, lines: usize) -> Vec<String> {
+    vec![
+        "read-screen".to_string(),
+        "--surface".to_string(),
+        surface_id.to_string(),
+        "--lines".to_string(),
+        lines.to_string(),
+    ]
+}
+
 /// Constructs arguments for `cmux read-screen --surface <surface_id>`.
 pub fn read_screen_args(surface_id: &str) -> Vec<String> {
     vec![

@@ -21,6 +21,8 @@ pub const CAP_EVENTS: &str = "events.v1";
 pub const CAP_CLIENT_FOCUS: &str = "client_focus.v1";
 pub const CAP_MULTI_SURFACE: &str = "multi_surface.v1";
 pub const CAP_HOST_WAKE: &str = "mobile.host.wake_cmux.v1";
+/// Claude chat view: transcript history/updates, menu answers, file read/upload.
+pub const CAP_CHAT: &str = "chat.v1";
 
 /// The Gateway can forward a phone's grid to a host that resizes the real PTY.
 /// Advertised only after probing that host capability.
@@ -36,6 +38,7 @@ pub const ALL_CAPABILITIES: &[&str] = &[
     CAP_MULTI_SURFACE,
     CAP_HOST_WAKE,
     CAP_TERMINAL_VIEWPORT,
+    CAP_CHAT,
 ];
 
 fn default_auth_type() -> String {

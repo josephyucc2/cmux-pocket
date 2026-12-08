@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::backend::CmuxBackend;
+use crate::claude_session::ClaudeSession;
 use crate::error::CmuxError;
 use crate::lifecycle::{apply_agent_lifecycles, SurfaceAgentLifecycle};
 use crate::events::CmuxEventStream;
@@ -236,6 +237,12 @@ pub struct MockCmuxBackend {
     viewport_supported: Arc<AtomicBool>,
     /// Confirmed agent lifecycle per surface UUID, mirroring `cmux current`.
     agent_lifecycles: Arc<Mutex<Vec<SurfaceAgentLifecycle>>>,
+    /// Claude session per surface UUID, mirroring `cmux sessions list`.
+    claude_sessions: Arc<Mutex<HashMap<String, ClaudeSession>>>,
+    /// Screen text per surface, mirroring `cmux read-screen`.
+    screen_texts: Arc<Mutex<HashMap<String, String>>>,
+    /// Every `send_input` call as (surface, text), for asserting what was typed.
+    sent_inputs: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Default for MockCmuxBackend {
@@ -387,7 +394,31 @@ impl MockCmuxBackend {
             viewport_report_calls: Arc::new(AtomicU64::new(0)),
             viewport_supported: Arc::new(AtomicBool::new(true)),
             agent_lifecycles: Arc::new(Mutex::new(Vec::new())),
+            claude_sessions: Arc::new(Mutex::new(HashMap::new())),
+            screen_texts: Arc::new(Mutex::new(HashMap::new())),
+            sent_inputs: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Sets (or clears) the Claude session reported for a surface UUID.
+    pub fn set_claude_session(&self, surface_uuid: &str, session: Option<ClaudeSession>) {
+        let mut map = self.claude_sessions.lock();
+        match session {
+            Some(s) => map.insert(surface_uuid.to_string(), s),
+            None => map.remove(surface_uuid),
+        };
+    }
+
+    /// Sets the text `read_screen_text` returns for a surface.
+    pub fn set_screen_text(&self, surface_id: &str, text: &str) {
+        self.screen_texts
+            .lock()
+            .insert(surface_id.to_string(), text.to_string());
+    }
+
+    /// Returns every (surface, text) passed to `send_input` so far.
+    pub fn sent_inputs(&self) -> Vec<(String, String)> {
+        self.sent_inputs.lock().clone()
     }
 
     /// Replaces the confirmed agent lifecycle snapshot returned to callers.
@@ -699,7 +730,32 @@ impl CmuxBackend for MockCmuxBackend {
         }
     }
 
+    async fn claude_session_for_uuid(
+        &self,
+        surface_uuid: &str,
+    ) -> Result<Option<ClaudeSession>, CmuxError> {
+        if self.is_offline() {
+            return Err(CmuxError::unavailable("cmux offline"));
+        }
+        Ok(self.claude_sessions.lock().get(surface_uuid).cloned())
+    }
+
+    async fn read_screen_text(&self, surface_id: &str, _lines: usize) -> Result<String, CmuxError> {
+        if self.is_offline() {
+            return Err(CmuxError::unavailable("cmux offline"));
+        }
+        Ok(self
+            .screen_texts
+            .lock()
+            .get(surface_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     async fn send_input(&self, surface_id: &str, text: &str) -> Result<(), CmuxError> {
+        self.sent_inputs
+            .lock()
+            .push((surface_id.to_string(), text.to_string()));
         let mut sessions = self.sessions.lock();
         let session = sessions
             .entry(surface_id.to_string())

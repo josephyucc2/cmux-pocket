@@ -1,0 +1,282 @@
+use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, MockCmuxBackend};
+use cmux_pocket_gateway::CmuxGateway;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+
+type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+const TOKEN: &str = "chat-token";
+const SURFACE: &str = "surf-main-1";
+
+const MENU: &str = "\
+────────────────────────────────────────────────────────────
+ Bash command
+
+   git push origin demo
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+";
+
+/// Non-hidden scratch dir (tempdir names start with `.tmp` and trip the hidden-path rule).
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("cmux-pocket-chat-it-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn user_line(uuid: &str, text: &str) -> String {
+    format!(
+        "{}\n",
+        json!({"type":"user","uuid":uuid,"message":{"role":"user","content":text}})
+    )
+}
+
+async fn start(backend: Arc<dyn CmuxBackend>, uploads: PathBuf) -> u16 {
+    let gateway = Arc::new(
+        CmuxGateway::new("127.0.0.1", 0, TOKEN, backend)
+            .unwrap()
+            .with_uploads_root(uploads),
+    );
+    let listener = gateway.start().await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = gateway.run_with_listener(listener).await;
+    });
+    port
+}
+
+async fn connect(port: u16) -> (Ws, Value) {
+    let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}")).await.unwrap();
+    ws.send(Message::Text(json!({"type":"auth","token":TOKEN}).to_string()))
+        .await
+        .unwrap();
+    let ok = next_json(&mut ws).await;
+    assert_eq!(ok["type"], "auth_ok");
+    (ws, ok)
+}
+
+async fn next_json(ws: &mut Ws) -> Value {
+    let msg = tokio::time::timeout(Duration::from_secs(8), ws.next())
+        .await
+        .expect("timed out waiting for a frame")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(msg.to_text().unwrap()).unwrap()
+}
+
+async fn rpc(ws: &mut Ws, method: &str, params: Value) -> Value {
+    ws.send(Message::Text(
+        json!({"id": "r", "method": method, "params": params}).to_string(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let v = next_json(ws).await;
+        if v["id"] == "r" {
+            return v;
+        }
+    }
+}
+
+fn setup(tag: &str) -> (Arc<MockCmuxBackend>, PathBuf, PathBuf) {
+    let backend = Arc::new(MockCmuxBackend::default());
+    backend.set_surface_uuid(SURFACE, "UUID-MAIN");
+    let dir = scratch(tag);
+    let transcript = dir.join("t.jsonl");
+    backend.set_claude_session(
+        "UUID-MAIN",
+        Some(ClaudeSession {
+            session_id: "sess-1".into(),
+            transcript_path: transcript.to_string_lossy().into(),
+            cwd: Some(dir.to_string_lossy().into()),
+            launch_working_directory: None,
+        }),
+    );
+    (backend, dir, transcript)
+}
+
+#[tokio::test]
+async fn history_then_live_update_when_the_file_grows() {
+    let (backend, dir, transcript) = setup("live");
+    std::fs::write(&transcript, user_line("u1", "first")).unwrap();
+    let port = start(backend.clone(), dir.join("uploads")).await;
+    let (mut ws, auth) = connect(port).await;
+    assert!(auth["capabilities"].as_array().unwrap().iter().any(|c| c == "chat.v1"));
+
+    let res = rpc(&mut ws, "chat.history", json!({"surface_id": SURFACE})).await;
+    let r = &res["result"];
+    assert_eq!(r["session_id"], "sess-1");
+    assert_eq!(r["reset"], true);
+    assert_eq!(r["items"].as_array().unwrap().len(), 1);
+    let cursor = r["cursor"].as_str().unwrap().to_string();
+    assert!(cursor.starts_with("sess-1:"));
+
+    // Re-asking with the cursor returns nothing new and no reset.
+    let again = rpc(&mut ws, "chat.history", json!({"surface_id": SURFACE, "after": cursor})).await;
+    assert_eq!(again["result"]["reset"], false);
+    assert!(again["result"]["items"].as_array().unwrap().is_empty());
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap()
+        .write_all(user_line("u2", "second").as_bytes())
+        .unwrap();
+
+    let update = loop {
+        let v = next_json(&mut ws).await;
+        if v["event"] == "chat.update" {
+            break v;
+        }
+    };
+    let data = &update["data"];
+    assert_eq!(data["surface_id"], SURFACE);
+    assert_eq!(data["reset"], false);
+    assert_eq!(data["items"][0]["text"], "second");
+    assert_ne!(data["cursor"].as_str().unwrap(), cursor);
+
+    let sess = rpc(&mut ws, "chat.session", json!({"surface_id": SURFACE})).await;
+    assert_eq!(sess["result"]["session"]["session_id"], "sess-1");
+
+    // After unwatch, growth of the file is no longer pushed.
+    let un = rpc(&mut ws, "chat.unwatch", json!({})).await;
+    assert_eq!(un["result"]["status"], "ok");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap()
+        .write_all(user_line("u3", "third").as_bytes())
+        .unwrap();
+    let quiet = tokio::time::timeout(Duration::from_millis(2500), async {
+        loop {
+            let v = next_json(&mut ws).await;
+            if v["event"] == "chat.update" {
+                return v;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "no chat.update after chat.unwatch");
+    let sess = rpc(&mut ws, "chat.session", json!({"surface_id": SURFACE})).await;
+    assert_eq!(sess["result"]["session"]["session_id"], "sess-1");
+}
+
+#[tokio::test]
+async fn no_session_is_an_empty_reset_not_an_error() {
+    let backend = Arc::new(MockCmuxBackend::default());
+    let port = start(backend, scratch("none").join("uploads")).await;
+    let (mut ws, _) = connect(port).await;
+    let res = rpc(&mut ws, "chat.history", json!({"surface_id": SURFACE})).await;
+    let r = &res["result"];
+    assert!(r["session_id"].is_null() && r["cursor"].is_null());
+    assert_eq!(r["reset"], true);
+    assert!(r["items"].as_array().unwrap().is_empty());
+    let missing = rpc(&mut ws, "chat.history", json!({})).await;
+    assert_eq!(missing["error"]["code"], -32602);
+    let denied = rpc(&mut ws, "file.read", json!({"surface_id": SURFACE, "path": "a.md"})).await;
+    assert_eq!(denied["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn answer_validates_against_the_current_screen() {
+    let (backend, dir, _) = setup("answer");
+    backend.set_screen_text(SURFACE, MENU);
+    let port = start(backend.clone(), dir.join("uploads")).await;
+    let (mut ws, _) = connect(port).await;
+
+    let prompt = rpc(&mut ws, "chat.prompt", json!({"surface_id": SURFACE})).await;
+    let p = &prompt["result"]["prompt"];
+    assert_eq!(p["question"], "Do you want to proceed?");
+    assert_eq!(p["body"], "Bash command\n\n  git push origin demo");
+    assert_eq!(prompt["result"]["input_ready"], false);
+    let prompt_id = p["prompt_id"].as_str().unwrap().to_string();
+
+    for bad in [
+        json!({"surface_id": SURFACE, "key": "5"}),
+        json!({"surface_id": SURFACE, "key": "12"}),
+        json!({"surface_id": SURFACE, "key": "y"}),
+        json!({"surface_id": SURFACE, "key": "1", "prompt_id": "stale"}),
+        json!({"surface_id": SURFACE, "key": "1"}),
+    ] {
+        let res = rpc(&mut ws, "chat.answer", bad).await;
+        assert_eq!(res["error"]["code"], -32602, "{res}");
+    }
+    assert!(backend.sent_inputs().is_empty(), "nothing may be typed on a mismatch");
+
+    let good = rpc(
+        &mut ws,
+        "chat.answer",
+        json!({"surface_id": SURFACE, "key": "2", "prompt_id": prompt_id}),
+    )
+    .await;
+    assert_eq!(good["result"]["status"], "ok");
+    assert_eq!(backend.sent_inputs(), vec![(SURFACE.to_string(), "2".to_string())]);
+
+    // The menu is gone: answering is refused again.
+    backend.set_screen_text(SURFACE, "────\n❯ \n────\n");
+    let gone = rpc(&mut ws, "chat.answer", json!({"surface_id": SURFACE, "key": "1"})).await;
+    assert_eq!(gone["error"]["code"], -32602);
+    let ready = rpc(&mut ws, "chat.prompt", json!({"surface_id": SURFACE})).await;
+    assert!(ready["result"]["prompt"].is_null());
+    assert_eq!(ready["result"]["input_ready"], true);
+    assert_eq!(backend.sent_inputs().len(), 1);
+}
+
+#[tokio::test]
+async fn file_read_and_chunked_upload() {
+    let (backend, dir, _) = setup("files");
+    std::fs::write(dir.join("notes.md"), "hello").unwrap();
+    let uploads = dir.join("uploads");
+    let port = start(backend, uploads.clone()).await;
+    let (mut ws, _) = connect(port).await;
+
+    let read = rpc(&mut ws, "file.read", json!({"surface_id": SURFACE, "path": "notes.md"})).await;
+    assert_eq!(read["result"]["mime"], "text/markdown");
+    assert_eq!(read["result"]["data_base64"], "aGVsbG8=");
+    let escape = rpc(&mut ws, "file.read", json!({"surface_id": SURFACE, "path": "../x.md"})).await;
+    assert_eq!(escape["error"]["code"], -32602);
+
+    let first = rpc(
+        &mut ws,
+        "file.upload",
+        json!({"surface_id": SURFACE, "name": "pic.png", "data_base64": "YWJj"}),
+    )
+    .await;
+    let path = first["result"]["path"].as_str().unwrap().to_string();
+    assert_eq!(first["result"]["size"], 3);
+    let second = rpc(
+        &mut ws,
+        "file.upload",
+        json!({"surface_id": SURFACE, "name": "pic.png", "data_base64": "ZGVm", "path": path}),
+    )
+    .await;
+    assert_eq!(second["result"]["size"], 6);
+    assert_eq!(std::fs::read(&path).unwrap(), b"abcdef");
+    let outside = dir.join("notes.md");
+    let bad = rpc(
+        &mut ws,
+        "file.upload",
+        json!({"surface_id": SURFACE, "name": "x", "data_base64": "YQ==", "path": outside}),
+    )
+    .await;
+    assert_eq!(bad["error"]["code"], -32602);
+    assert_eq!(std::fs::read(outside).unwrap(), b"hello");
+    let junk = rpc(
+        &mut ws,
+        "file.upload",
+        json!({"surface_id": SURFACE, "name": "x", "data_base64": "!!not base64"}),
+    )
+    .await;
+    assert_eq!(junk["error"]["code"], -32602);
+}

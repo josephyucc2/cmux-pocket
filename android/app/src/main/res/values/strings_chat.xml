@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chat tab (Traditional Chinese only; the default dictionary is used for every language). -->
+<resources>
+    <string name="chat_open_sessions">開啟分頁清單</string>
+    <string name="chat_mode_chat">對話</string>
+    <string name="chat_mode_terminal">終端</string>
+    <string name="chat_status_working">工作中</string>
+    <string name="chat_status_needs_input">等你回應</string>
+    <string name="chat_status_idle">閒置</string>
+    <string name="chat_status_unknown">狀態不明</string>
+    <string name="chat_status_dead">已結束</string>
+    <string name="chat_status_disconnected">連線中斷</string>
+    <string name="chat_no_session">這個分頁沒有 Claude 對話</string>
+    <string name="chat_go_terminal">到終端 →</string>
+    <string name="chat_copied">已複製</string>
+    <string name="chat_pending">排隊中</string>
+    <string name="chat_thinking_seconds">思考 %1$d 秒</string>
+    <string name="chat_thinking">思考</string>
+    <string name="chat_thinking_empty">沒有留下思考內容</string>
+    <string name="chat_tools_count">執行了 %1$d 個工具</string>
+    <string name="chat_input_more">顯示其餘 %1$d 行</string>
+    <string name="chat_input_less">收合</string>
+    <string name="chat_result">結果</string>
+    <string name="chat_output_full">看完整輸出（%1$d 行）</string>
+    <string name="chat_output_less">收合輸出</string>
+    <string name="chat_output_truncated">內容過長，已截斷</string>
+    <string name="chat_choice_title">Claude 在等你選擇</string>
+    <string name="chat_choice_unreadable">到終端操作 →</string>
+    <string name="chat_choice_terminal">也可到終端操作 →</string>
+    <string name="chat_hint_reply">回覆 Claude…</string>
+    <string name="chat_hint_answer_first">先回應上面的選擇</string>
+    <string name="chat_queue_hint">Claude 工作中，送出後排隊</string>
+    <string name="chat_add">新增附件</string>
+    <string name="chat_add_photo">照片</string>
+    <string name="chat_add_camera">拍照</string>
+    <string name="chat_add_file">檔案</string>
+    <string name="chat_add_note">附件會傳到 Mac 的暫存資料夾，訊息自動帶上路徑。</string>
+    <string name="chat_remove_attachment">移除附件 %1$s</string>
+    <string name="chat_send">送出</string>
+    <string name="chat_stop">停止</string>
+    <string name="chat_mic">語音輸入</string>
+    <string name="chat_no_speech">這支手機沒有語音輸入服務</string>
+    <string name="chat_no_camera">無法開啟相機</string>
+    <string name="chat_camera_denied">沒有相機權限，無法拍照</string>
+    <string name="chat_surface_changed">已切換分頁，附件沒有加入</string>
+    <string name="chat_preview">預覽</string>
+    <string name="chat_back">返回</string>
+    <string name="chat_more">更多</string>
+    <string name="chat_copy_path">複製路徑</string>
+    <string name="chat_loading">載入中</string>
+    <string name="chat_image_description">圖片 %1$s</string>
+</resources>

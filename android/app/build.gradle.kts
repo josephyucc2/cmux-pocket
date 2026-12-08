@@ -48,6 +48,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Installs next to the published app; the name override lives in src/debug/res.
+            applicationIdSuffix = ".chat"
+        }
         release {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
@@ -104,6 +108,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
+    // Markdown parsing for the chat tab
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.tables)
 
     // CameraX & ZXing for in-app QR scanning
     val cameraxVersion = "1.3.4"

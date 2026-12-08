@@ -1,0 +1,158 @@
+package app.cmuxpocket
+
+import app.cmuxpocket.chat.*
+import app.cmuxpocket.protocol.SurfaceInfo
+import app.cmuxpocket.ui.SurfaceAgentStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatLogicTest {
+    private fun user(id: String, t: String) = ChatItem(id, "user", text = t)
+    private fun text(id: String, t: String) = ChatItem(id, "text", text = t)
+    private fun think(id: String, secs: Int?, t: String? = null) = ChatItem(id, "thinking", seconds = secs, text = t)
+    private fun tool(id: String, name: String = "Bash", summary: String = "ls") =
+        ChatItem(id, "tool", toolId = "t-$id", name = name, summary = summary, input = "{}")
+    private fun result(id: String, forTool: String, ok: Boolean = true, t: String = "out") =
+        ChatItem(id, "tool_result", toolId = "t-$forTool", ok = ok, text = t, lines = 1)
+
+    @Test fun mergeDedupesAndKeepsOrder() {
+        val cur = listOf(user("a", "1"), text("b", "2"))
+        val out = mergeChatItems(cur, listOf(text("b", "2x"), text("c", "3")), reset = false)
+        assertEquals(listOf("a", "b", "c"), out.map { it.id })
+        assertEquals("2x", out[1].text)
+        assertEquals(listOf("c"), mergeChatItems(cur, listOf(text("c", "3")), reset = true).map { it.id })
+    }
+
+    @Test fun toolsMergeAndThinkingSums() {
+        val items = listOf(
+            user("u", "go"), think("k1", 2, "a"), tool("t1"), result("r1", "t1"),
+            think("k2", 3, "b"), tool("t2"), result("r2", "t2", ok = false), text("x", "done"),
+        )
+        val rows = buildChatRows(items, SurfaceAgentStatus.IDLE, emptyList())
+        assertEquals(4, rows.size)
+        val th = rows[1] as ChatRow.Thinking
+        assertEquals(5, th.seconds)
+        assertEquals("a\n\nb", th.text)
+        val tools = rows[2] as ChatRow.Tools
+        assertEquals(listOf(ChatToolState.DONE, ChatToolState.FAILED), tools.tools.map { it.state })
+    }
+
+    @Test fun thinkingWithoutSecondsIsNull() {
+        val rows = buildChatRows(listOf(think("k", null, "x")), SurfaceAgentStatus.IDLE, emptyList())
+        assertNull((rows[0] as ChatRow.Thinking).seconds)
+    }
+
+    @Test fun runningToolSplitsOutAndStatesDependOnStatus() {
+        val items = listOf(user("u", "go"), tool("t1"), result("r1", "t1"), tool("t2"))
+        val working = buildChatRows(items, SurfaceAgentStatus.WORKING, emptyList())
+        assertEquals(3, working.size)
+        assertEquals(ChatToolState.RUNNING, (working[2] as ChatRow.Tools).tools.single().state)
+        val needs = buildChatRows(items, SurfaceAgentStatus.NEEDS_INPUT, emptyList())
+        assertEquals(ChatToolState.WAITING, (needs[2] as ChatRow.Tools).tools.single().state)
+        val idle = buildChatRows(items, SurfaceAgentStatus.IDLE, emptyList())
+        assertEquals(2, idle.size)
+        assertEquals(ChatToolState.STOPPED, (idle[1] as ChatRow.Tools).tools.last().state)
+    }
+
+    @Test fun earlierUnfinishedToolIsStoppedEvenWhenWorking() {
+        val items = listOf(tool("t1"), text("x", "hi"), user("u", "more"), tool("t2"))
+        val rows = buildChatRows(items, SurfaceAgentStatus.WORKING, emptyList())
+        assertEquals(ChatToolState.STOPPED, (rows[0] as ChatRow.Tools).tools.single().state)
+        assertEquals(ChatToolState.RUNNING, (rows.last() as ChatRow.Tools).tools.single().state)
+    }
+
+    @Test fun keysStayStableAndUniqueWhenAppending() {
+        val base = listOf(user("u", "go"), think("k", 1), tool("t1"), result("r1", "t1"), tool("t2"))
+        val before = buildChatRows(base, SurfaceAgentStatus.WORKING, listOf("p"))
+        val after = buildChatRows(
+            base + result("r2", "t2") + tool("t3") + text("x", "hi"), SurfaceAgentStatus.WORKING, emptyList(),
+        )
+        assertEquals(after.size, after.map { it.key }.toSet().size)
+        assertEquals(before.size, before.map { it.key }.toSet().size)
+        val stable = before.dropLast(1).map { it.key }.filter { it != "t2#tools" }
+        assertTrue(after.map { it.key }.containsAll(stable))
+    }
+
+    @Test fun pendingBecomesTrailingUserRow() {
+        val rows = buildChatRows(listOf(user("u", "a")), SurfaceAgentStatus.IDLE, listOf("p1", "p2"))
+        assertEquals(listOf(false, true, true), rows.map { (it as ChatRow.User).pending })
+    }
+
+    @Test fun toolFilesSkipListingTools() {
+        val items = listOf(
+            tool("t1", "Bash"), result("r1", "t1", t = "saved /tmp/out.png"),
+            tool("t2", "Read"), result("r2", "t2", t = "see /tmp/skip.png"),
+            text("x", "report in docs/a.md"),
+        )
+        val rows = buildChatRows(items, SurfaceAgentStatus.IDLE, emptyList())
+        assertEquals(listOf("/tmp/out.png"), (rows[0] as ChatRow.Tools).files)
+        assertEquals(listOf("docs/a.md"), (rows[1] as ChatRow.Assistant).files)
+    }
+
+    private fun d(t: String) = detectFilePaths(t, 12, 3)
+
+    @Test fun detectsPathForms() {
+        assertEquals(listOf("/a/b.PNG", "~/c.jpg", "./d.md", "e.webp"), d("/a/b.PNG ~/c.jpg ./d.md e.webp"))
+        assertEquals(listOf("/tmp/圖片.png"), d("產出在/tmp/圖片.png。"))
+        assertEquals(listOf("我的 報告.md"), d("看 `我的 報告.md` 吧"))
+        assertEquals(listOf("my shot.png"), d("![x](my shot.png)"))
+        assertEquals(listOf("/a/b.md"), d("在 /a/b.md:12 裡，或（/a/b.md）"))
+        assertEquals(listOf("a.png"), d("**a.png**"))
+    }
+
+    @Test fun rejectsNonFiles() {
+        assertTrue(d("see https://x.com/a.png and http://y/b.md").isEmpty())
+        assertTrue(d("![](https://x.com/a.png)").isEmpty())
+        assertTrue(d("rm *.png and **/x.png and `docs/*.md`").isEmpty())
+        assertTrue(d("foo.md.bak a.pngx").isEmpty())
+    }
+
+    @Test fun limitsAndDedupes() {
+        val text = (1..5).joinToString(" ") { "/i$it.png" } + " /i1.png /d1.md /d2.md /d3.md"
+        assertEquals(listOf("/i1.png", "/i2.png", "/d1.md"), detectFilePaths(text, 2, 1))
+        assertEquals(2, detectFilePaths(text, 2, 1).count { isImagePath(it) })
+        assertTrue(isMarkdownPath("A.MD"))
+    }
+
+    @Test fun middleEllipsisKeepsExtension() {
+        assertEquals("a.md", middleEllipsis("a.md", 10))
+        val out = middleEllipsis("fg-introduction-final-report.md", 18)
+        assertEquals(18, out.length)
+        assertTrue(out.endsWith("report.md") && out.contains("…") && out.startsWith("fg-"))
+    }
+
+    @Test fun markdownPreviewSkipsFrontMatterAndCode() {
+        val md = "---\ntitle: x\n---\n```\n# not me\n```\n# Real Title\n\nSome **bold** [link](http://x) text.\nmore\n\nsecond"
+        val (title, summary) = markdownPreview(md)
+        assertEquals("Real Title", title)
+        assertEquals("Some bold link text. more", summary)
+        assertNull(markdownPreview("just text").first)
+        assertEquals(120, markdownPreview("# T\n" + "x".repeat(300)).second.length)
+    }
+
+    @Test fun toolLabels() {
+        fun t(name: String, st: ChatToolState) = ChatTool("i", name, "s", "", st)
+        assertEquals("讀取檔案：s", toolLabel(t("Read", ChatToolState.DONE)))
+        assertEquals("正在執行指令：s", toolLabel(t("Bash", ChatToolState.RUNNING)))
+        assertEquals("正在執行：s", toolLabel(t("WebFetch", ChatToolState.RUNNING)))
+        assertEquals("等你許可：修改檔案", toolLabel(t("Edit", ChatToolState.WAITING)))
+        assertEquals("等你許可：WebFetch", toolLabel(t("WebFetch", ChatToolState.WAITING)))
+        assertEquals("s", toolLabel(t("WebFetch", ChatToolState.DONE)))
+    }
+
+    @Test fun composeMessageAppendsPaths() {
+        assertEquals("hi\n/a.png\n/b.md", composeMessage("hi", listOf("/a.png", "/b.md")))
+        assertEquals("/a.png", composeMessage("  ", listOf("/a.png")))
+    }
+
+    @Test fun defaultChatModeOnlyForClaude() {
+        fun s(kind: String?, state: String?) = SurfaceInfo(id = "s", agentKind = kind, agentState = state)
+        assertTrue(defaultChatMode(s("claude", "working")))
+        assertTrue(defaultChatMode(s("claude", "idle")))
+        assertFalse(defaultChatMode(s("claude", null)))
+        assertFalse(defaultChatMode(s("codex", "working")))
+    }
+}

@@ -1,0 +1,365 @@
+package app.cmuxpocket
+
+import app.cmuxpocket.chat.*
+import app.cmuxpocket.ui.SurfaceAgentStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.util.Base64
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatControllerTest {
+    // advanceUntilIdle ignores backgroundScope work, so step virtual time instead.
+    private suspend fun TestScope.settle() { runCurrent(); advanceTimeBy(700); runCurrent() }
+
+    private class Call(val method: String, val params: JsonObject)
+
+    private class Fixture(scope: TestScope) {
+        val calls = mutableListOf<Call>()
+        val handlers = mutableMapOf<String, suspend (JsonObject) -> JsonElement>()
+        val updates = MutableSharedFlow<JsonObject>(extraBufferCapacity = 16)
+        val controller = ChatController(
+            scope.backgroundScope,
+            { m, p, _ -> calls += Call(m, p); (handlers[m] ?: error("no handler $m"))(p) },
+            updates,
+            { null },
+            StandardTestDispatcher(scope.testScheduler),
+        )
+        fun count(method: String) = calls.count { it.method == method }
+        fun inputs() = calls.filter { it.method == "mobile.terminal.input" }.map { it.params["text"]!!.jsonPrimitive.content }
+    }
+
+    private fun history(sid: String, vararg items: JsonObject, session: String? = "s1", reset: Boolean = true) = buildJsonObject {
+        put("surface_id", sid); put("session_id", session); put("cursor", "$session:10"); put("reset", reset)
+        put("items", JsonArray(items.toList()))
+    }
+
+    private fun userItem(id: String, t: String) = buildJsonObject { put("id", id); put("kind", "user"); put("text", t) }
+    private fun menu() = buildJsonObject {
+        put("prompt", buildJsonObject {
+            put("prompt_id", "p1"); put("question", "ok?")
+            put("options", JsonArray(listOf(buildJsonObject { put("key", "1"); put("label", "Yes") })))
+        })
+        put("input_ready", false)
+    }
+    private val ready = buildJsonObject { put("prompt", JsonNull); put("input_ready", true) }
+    private val ok = buildJsonObject { put("status", "ok") }
+
+    private fun Fixture.standard(prompt: JsonObject = ready) {
+        handlers["chat.history"] = { p -> history(p["surface_id"]!!.jsonPrimitive.content) }
+        handlers["chat.prompt"] = { prompt }
+        handlers["mobile.terminal.input"] = { ok }
+        handlers["chat.answer"] = { ok }
+        handlers["chat.unwatch"] = { ok }
+    }
+
+    @Test fun leavingTheChatViewUnwatchesButADisconnectDoesNot() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.bind("a", false, true, SurfaceAgentStatus.IDLE)
+        settle()
+        assertEquals(0, f.count("chat.unwatch"))
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.bind("a", true, false, SurfaceAgentStatus.IDLE)
+        settle()
+        assertEquals(1, f.count("chat.unwatch"))
+        // Coming back right away: history is only asked after the unwatch completed.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        f.handlers["chat.unwatch"] = { gate.await(); ok }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.bind("a", true, false, SurfaceAgentStatus.IDLE)
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        assertEquals("chat.unwatch", f.calls.last().method)
+        gate.complete(Unit)
+        settle()
+        assertEquals("chat.history", f.calls.last { it.method != "chat.prompt" }.method)
+    }
+
+    @Test fun loadsHistoryOnBindAndRefetchesWithCursorOnReconnect() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["chat.history"] = { history("a", userItem("u1", "hello")) }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        assertEquals(1, f.controller.state.value.rows.size)
+        assertFalse(f.controller.state.value.loading)
+        f.controller.bind("a", false, true, SurfaceAgentStatus.IDLE)
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        assertEquals(2, f.count("chat.history"))
+        assertEquals("s1:10", f.calls.last().params["after"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun retriesEveryThreeSecondsUntilItWorks() = runTest {
+        val f = Fixture(this); f.standard()
+        var n = 0
+        f.handlers["chat.history"] = { if (n++ < 2) error("down") else history("a") }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        advanceTimeBy(6_100); runCurrent()
+        assertEquals(3, f.count("chat.history"))
+        assertFalse(f.controller.state.value.loading)
+    }
+
+    @Test fun lateResponseDoesNotLandOnAnotherSurface() = runTest {
+        val f = Fixture(this); f.standard()
+        val gate = CompletableDeferred<Unit>()
+        f.handlers["chat.history"] = { p ->
+            val sid = p["surface_id"]!!.jsonPrimitive.content
+            if (sid == "a") gate.await()
+            history(sid, userItem("u-$sid", "from $sid"))
+        }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        runCurrent()
+        f.controller.bind("b", true, true, SurfaceAgentStatus.IDLE)
+        runCurrent()
+        gate.complete(Unit); runCurrent()
+        val s = f.controller.state.value
+        assertEquals("b", s.surfaceId)
+        assertEquals("from b", (s.rows.single() as ChatRow.User).text)
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        assertEquals("from a", (f.controller.state.value.rows.single() as ChatRow.User).text)
+    }
+
+    @Test fun updatesForOtherSurfacesAreIgnored() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.updates.emit(history("zzz", userItem("x", "no"), reset = false))
+        f.updates.emit(history("a", userItem("y", "yes"), reset = false))
+        runCurrent()
+        assertEquals(listOf("yes"), f.controller.state.value.rows.map { (it as ChatRow.User).text })
+    }
+
+    @Test fun draftsAreIndependentPerSurface() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        f.controller.setDraft("draft a")
+        f.controller.bind("b", true, true, SurfaceAgentStatus.IDLE)
+        assertEquals("", f.controller.state.value.draft)
+        f.controller.setDraft("draft b")
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        assertEquals("draft a", f.controller.state.value.draft)
+        settle()
+    }
+
+    @Test fun sendTypesTextThenEnterAndTracksPending() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.setDraft("hello there")
+        f.controller.send(); f.controller.send()
+        settle()
+        assertEquals(listOf("hello there", "\r"), f.inputs())
+        var s = f.controller.state.value
+        assertEquals("", s.draft)
+        assertTrue((s.rows.last() as ChatRow.User).pending)
+        f.updates.emit(history("a", userItem("u9", "hello   there"), reset = false))
+        runCurrent()
+        s = f.controller.state.value
+        assertEquals(listOf(false), s.rows.map { (it as ChatRow.User).pending })
+    }
+
+    @Test fun sendKeepsDraftEditedDuringSend() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.setDraft("one")
+        f.controller.send()
+        runCurrent()
+        f.controller.setDraft("one two")
+        settle()
+        assertEquals("one two", f.controller.state.value.draft)
+    }
+
+    @Test fun sendRefusedWhileMenuIsOpen() = runTest {
+        val f = Fixture(this); f.standard(menu())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.setDraft("hi")
+        f.controller.send()
+        settle()
+        assertTrue(f.inputs().isEmpty())
+        val s = f.controller.state.value
+        assertTrue(s.awaitingChoice)
+        assertEquals("p1", s.prompt?.promptId)
+        assertEquals("Claude 正在等你選擇，訊息還沒送出", s.error)
+        assertEquals("hi", s.draft)
+    }
+
+    @Test fun sendRefusedWhenNeedsInputButNotReadyAndWhenPromptRpcFails() = runTest {
+        val f = Fixture(this); f.standard(buildJsonObject { put("prompt", JsonNull); put("input_ready", false) })
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        f.controller.setDraft("hi")
+        runCurrent()
+        assertTrue(f.controller.state.value.awaitingChoice)
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        f.handlers["chat.prompt"] = { error("down") }
+        f.controller.send()
+        runCurrent()
+        assertTrue(f.inputs().isEmpty())
+    }
+
+    @Test fun inputReadyUnlocksComposerWhenAgentSaysNeedsInput() = runTest {
+        val f = Fixture(this); f.standard(ready)
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        assertTrue(f.controller.state.value.awaitingChoice)
+        runCurrent()
+        assertFalse(f.controller.state.value.awaitingChoice)
+        f.controller.setDraft("go")
+        assertTrue(f.controller.state.value.canSend)
+        f.controller.send()
+        runCurrent(); advanceTimeBy(300); runCurrent()
+        assertEquals(listOf("go", "\r"), f.inputs())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        assertFalse(f.controller.state.value.awaitingChoice)
+    }
+
+    @Test fun answerIsSentOnceAndRereadsMenu() = runTest {
+        val f = Fixture(this); f.standard(menu())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        runCurrent()
+        val opt = f.controller.state.value.prompt!!.options.first()
+        f.controller.answer(opt); f.controller.answer(opt)
+        assertTrue(f.controller.state.value.answering)
+        f.handlers["chat.prompt"] = { ready }
+        runCurrent(); advanceTimeBy(600); runCurrent()
+        assertEquals(1, f.count("chat.answer"))
+        assertEquals("p1", f.calls.first { it.method == "chat.answer" }.params["prompt_id"]!!.jsonPrimitive.content)
+        val s = f.controller.state.value
+        assertFalse(s.answering)
+        assertFalse(s.awaitingChoice)
+    }
+
+    @Test fun answerErrorShowsMessage() = runTest {
+        val f = Fixture(this); f.standard(menu())
+        f.handlers["chat.answer"] = { error("-32602") }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        runCurrent()
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        runCurrent()
+        assertEquals("選單已變動，請再看一次", f.controller.state.value.error)
+        f.controller.consumeError()
+        assertNull(f.controller.state.value.error)
+    }
+
+    @Test fun unreadableScreenIsNeverTypedIntoWhileWorking() = runTest {
+        val f = Fixture(this); f.standard(buildJsonObject { put("prompt", JsonNull); put("input_ready", false) })
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        f.controller.setDraft("hi"); f.controller.send()
+        settle()
+        assertEquals(emptyList<String>(), f.inputs())
+        assertEquals("hi", f.controller.state.value.draft)
+        assertFalse(f.controller.state.value.awaitingChoice)
+    }
+
+    @Test fun menuFoundBeforeAgentStateUpdatesCanBeAnsweredAndUnlocks() = runTest {
+        val f = Fixture(this); f.standard(menu())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        f.controller.setDraft("hi"); f.controller.send()
+        settle()
+        assertTrue(f.controller.state.value.awaitingChoice)
+        f.controller.answer(f.controller.state.value.prompt!!.options[0])
+        runCurrent()
+        f.handlers["chat.prompt"] = { ready }
+        settle()
+        assertEquals(1, f.count("chat.answer"))
+        assertFalse(f.controller.state.value.awaitingChoice)
+        assertFalse(f.controller.state.value.answering)
+    }
+
+    @Test fun stopSendsEscapeKey() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        f.controller.stop()
+        settle()
+        assertEquals(listOf("\u001b"), f.inputs())
+        assertEquals("key", f.calls.last().params["input_kind"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun uploadSplitsIntoOneMegabyteChunks() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["file.upload"] = { buildJsonObject { put("path", "/up/x.bin"); put("size", 1) } }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.upload("a", "id1", "x.bin", ByteArrayInputStream(ByteArray(2_621_440)))
+        val ups = f.calls.filter { it.method == "file.upload" }
+        assertEquals(3, ups.size)
+        assertNull(ups[0].params["path"])
+        assertEquals("/up/x.bin", ups[2].params["path"]!!.jsonPrimitive.content)
+        assertEquals(1_048_576, Base64.getDecoder().decode(ups[0].params["data_base64"]!!.jsonPrimitive.content).size)
+        assertEquals(524_288, Base64.getDecoder().decode(ups[2].params["data_base64"]!!.jsonPrimitive.content).size)
+    }
+
+    @Test fun uploadHandlesEmptyFileAndExactChunkMultiples() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["file.upload"] = { buildJsonObject { put("path", "/up/x"); put("size", 0) } }
+        f.controller.upload("a", "id", "e", ByteArrayInputStream(ByteArray(0)))
+        assertEquals(1, f.count("file.upload"))
+        f.controller.upload("a", "id", "e", ByteArrayInputStream(ByteArray(1_048_576)))
+        assertEquals(2, f.count("file.upload"))
+    }
+
+    @Test fun readFileFetchesInChunks() = runTest {
+        val f = Fixture(this); f.standard()
+        val data = ByteArray(600_000) { it.toByte() }
+        f.handlers["file.read"] = { p ->
+            val off = p["offset"]!!.jsonPrimitive.int
+            val len = p["length"]!!.jsonPrimitive.int
+            val part = data.copyOfRange(off, minOf(data.size, off + len))
+            buildJsonObject { put("size", data.size); put("data_base64", Base64.getEncoder().encodeToString(part)) }
+        }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        assertTrue(data.contentEquals(f.controller.readFile("/x.png")))
+        assertEquals(2, f.count("file.read"))
+        f.handlers["file.read"] = { buildJsonObject { put("size", 10); put("data_base64", "") } }
+        assertNull(f.controller.readFile("/x.png"))
+        f.handlers["file.read"] = { error("denied") }
+        assertNull(f.controller.readFile("/x.png"))
+    }
+
+    @Test fun readFileReturnsNullWhenSizeChangesMidway() = runTest {
+        val f = Fixture(this); f.standard()
+        var n = 0
+        f.handlers["file.read"] = {
+            buildJsonObject { put("size", if (n++ == 0) 600_000 else 700_000); put("data_base64", Base64.getEncoder().encodeToString(ByteArray(524_288))) }
+        }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        assertNull(f.controller.readFile("/x.png"))
+    }
+
+    @Test fun sessionChangeClearsPending() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.setDraft("abc")
+        f.controller.send()
+        settle()
+        assertEquals(1, f.controller.state.value.rows.size)
+        f.updates.emit(history("a", userItem("n1", "other"), session = "s2", reset = true))
+        runCurrent()
+        assertEquals(listOf("other"), f.controller.state.value.rows.map { (it as ChatRow.User).text })
+    }
+}

@@ -2,15 +2,18 @@ use async_trait::async_trait;
 use cmux_pocket_cmux::CmuxBackend;
 use cmux_pocket_protocol::rpc::CODE_METHOD_NOT_FOUND;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::GatewayError;
 use crate::health::HealthTracker;
 use crate::host::SharedHostController;
+use crate::identity::SurfaceIdentityMap;
 use crate::session::ClientSession;
 use crate::surface_locks::SurfaceLockManager;
 use crate::viewport::ViewportLeaseManager;
 
+pub mod chat;
 pub mod events;
 pub mod host;
 pub mod surface;
@@ -33,6 +36,8 @@ pub struct DispatchContext<'a> {
     pub surface_locks: &'a SurfaceLockManager,
     pub host: &'a SharedHostController,
     pub viewport_leases: &'a ViewportLeaseManager,
+    pub identity: &'a SurfaceIdentityMap,
+    pub uploads_root: &'a Path,
     pub callbacks: &'a (dyn GatewayCallbacks + 'a),
 }
 
@@ -90,6 +95,9 @@ pub async fn dispatch_rpc<'a>(
         "mobile.terminal.viewport" | "terminal.viewport" => {
             viewport::dispatch(&ctx, &id_val, &params).await
         }
+
+        "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer" | "file.read"
+        | "file.upload" => chat::dispatch(&ctx, &id_val, method, &params).await,
 
         _ => send_unknown_method(&ctx, &id_val, method).await,
     }
