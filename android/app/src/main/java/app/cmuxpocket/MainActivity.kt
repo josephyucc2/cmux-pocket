@@ -7,7 +7,12 @@ import app.cmuxpocket.ui.*
 import android.app.PictureInPictureParams
 import android.content.res.Configuration
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -80,10 +85,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ContextCompat.startForegroundService(
-            this,
-            Intent(this, ConnectionKeepAliveService::class.java)
-        )
+        getSystemService(ConnectivityManager::class.java)
+            .registerDefaultNetworkCallback(networkCallback, Handler(Looper.getMainLooper()))
         AgentCompletionNotifications.createChannel(this)
         requestNotificationPermissionIfNeeded()
         lifecycleScope.launch {
@@ -155,9 +158,34 @@ class MainActivity : ComponentActivity() {
         clearResolvedNotificationBlock()
     }
 
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        private val tracker = NetworkTracker()
+
+        override fun onAvailable(network: Network) = viewModel.onNetworkAction(tracker.onAvailable(network))
+
+        override fun onLost(network: Network) = viewModel.onNetworkAction(tracker.onLost(network))
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            val transports = listOf(
+                NetworkCapabilities.TRANSPORT_WIFI,
+                NetworkCapabilities.TRANSPORT_CELLULAR,
+                NetworkCapabilities.TRANSPORT_ETHERNET,
+            ).filter { caps.hasTransport(it) }.sumOf { 1 shl it }
+            viewModel.onNetworkAction(tracker.onTransports(transports))
+        }
+    }
+
+    override fun onDestroy() {
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        super.onDestroy()
+    }
+
     override fun onStart() {
-        super.onStart()
+        // Before super: its ON_START observer reconnects, and the backoff depends on being in the foreground.
         viewModel.setChatForeground(true)
+        super.onStart()
+        // Every return, not once: the system stops the service after its background time limit.
+        ContextCompat.startForegroundService(this, Intent(this, ConnectionKeepAliveService::class.java))
         refreshForegroundMode()
     }
 
@@ -218,7 +246,8 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPictureInPicture = isInPictureInPictureMode
         refreshForegroundMode()
-        if (recoverConnection) viewModel.onAppForegrounded()
+        // Dismissing the floating window also ends picture-in-picture, but the activity is already stopped.
+        if (recoverConnection && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) viewModel.onAppForegrounded()
     }
 
     private fun syncFloatingWindowSettings() {
@@ -985,12 +1014,19 @@ fun CmuxApp(
             }
         }
 
+        val reconnect by viewModel.reconnect.collectAsState()
+        ReconnectStrip(
+            state = reconnect,
+            onRetry = viewModel::retryNow,
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
+        )
+
         UpdateBanner(
             manager = viewModel.update,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = (if (chatActive) 64 else 52).dp + (if (activeCompletion != null) 48.dp else 0.dp))
+                .padding(top = (if (chatActive) 64 else 52).dp + (if (activeCompletion != null || reconnect != null) 48.dp else 0.dp))
         )
 
         // Single, stable root-level TerminalImeBridge instance

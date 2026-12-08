@@ -17,6 +17,9 @@ use crate::stats::GatewayStats;
 /// JSON at least this long is sent zlib-compressed (Binary) once negotiated.
 pub const COMPRESS_MIN_BYTES: usize = 1024;
 
+/// Long enough for a 1 MiB update chunk on a slow mobile link.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Type of control message to be delivered via the FIFO control lane.
 pub enum ControlItem {
     Json(Value),
@@ -454,7 +457,7 @@ impl ClientSession {
                         let kind = self.stat_kind(&val);
                         let raw_len = raw.len();
                         let (message, wire) = encode(raw, self.compress.load(Ordering::SeqCst));
-                        let send_res = sink.send(message).await;
+                        let send_res = send_bounded(&mut sink, message).await;
                         if send_res.is_ok() {
                             self.stats.record(&kind, wire, raw_len);
                         }
@@ -479,7 +482,7 @@ impl ClientSession {
                             code: CloseCode::from(code),
                             reason: reason.into(),
                         }));
-                        let _ = sink.send(close_msg).await;
+                        let _ = send_bounded(&mut sink, close_msg).await;
                         if let Some(ack) = msg.ack_sender {
                             let _ = ack.send(Ok(()));
                         }
@@ -503,7 +506,7 @@ impl ClientSession {
                 if let Ok(raw) = serde_json::to_string(&frame_msg) {
                     let raw_len = raw.len();
                     let (message, wire) = encode(raw, self.compress.load(Ordering::SeqCst));
-                    if let Err(e) = sink.send(message).await {
+                    if let Err(e) = send_bounded(&mut sink, message).await {
                         warn!("WebSocket render frame send error: {}", e);
                         self.close();
                         break;
@@ -525,6 +528,21 @@ impl ClientSession {
                 let _ = ack.send(Err(GatewayError::SessionClosed));
             }
         }
+    }
+}
+
+/// A phone that vanished without closing leaves a socket that accepts no more bytes. Broadcasts and
+/// surface locks wait for the send, so it must fail instead of stalling every other connection.
+async fn send_bounded<S>(
+    sink: &mut S,
+    message: Message,
+) -> Result<(), tokio_tungstenite::tungstenite::Error>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    match tokio::time::timeout(SEND_TIMEOUT, sink.send(message)).await {
+        Ok(res) => res,
+        Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
     }
 }
 
@@ -550,6 +568,18 @@ fn encode(raw: String, compress: bool) -> (Message, usize) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_socket_closes_the_session() {
+        let (s, rx) = ClientSession::new("t".into());
+        let stalled = futures_util::sink::unfold((), |_, _: Message| {
+            std::future::pending::<Result<(), tokio_tungstenite::tungstenite::Error>>()
+        });
+        let writer = tokio::spawn(s.clone().run_writer(Box::pin(stalled), rx));
+        assert!(s.send_json(json!({"n": 1})).await.is_err());
+        writer.await.unwrap();
+        assert!(s.is_closed());
+    }
 
     #[tokio::test]
     async fn direct_send_clears_poller_sig() {

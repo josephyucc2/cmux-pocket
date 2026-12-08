@@ -184,3 +184,51 @@ async fn wake_broadcasts_workspace_tree_once_cmux_becomes_ready() {
 
     gateway.stop().await;
 }
+
+struct SlowHost;
+
+#[async_trait]
+impl HostController for SlowHost {
+    async fn status(&self) -> HostAppStatus {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        HostAppStatus { installed: true, can_wake: true }
+    }
+
+    async fn wake_cmux(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn liveness_probe_overtakes_slow_requests_which_stay_in_order() {
+    let gateway = Arc::new(
+        CmuxGateway::new("127.0.0.1", 0, "test-token", Arc::new(MockCmuxBackend::new()))
+            .unwrap()
+            .with_host_controller(Arc::new(SlowHost)),
+    );
+    let listener = gateway.start().await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = gateway.run_with_listener(listener).await;
+    });
+    let mut ws = authenticated_ws(port).await;
+    for (id, method) in [
+        ("a", "mobile.host.status"),
+        ("b", "mobile.host.status"),
+        ("c", "mobile.workspace.list"),
+        ("probe", "diagnostics.stats"),
+    ] {
+        ws.send(Message::Text(json!({"id": id, "method": method}).to_string()))
+            .await
+            .unwrap();
+    }
+    let mut order = Vec::new();
+    while order.len() < 4 {
+        let msg = ws.next().await.unwrap().unwrap();
+        let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        if let Some(id) = v["id"].as_str() {
+            order.push(id.to_string());
+        }
+    }
+    assert_eq!(order, ["probe", "a", "b", "c"]);
+}

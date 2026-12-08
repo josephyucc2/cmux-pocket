@@ -7,7 +7,7 @@ use cmux_pocket_protocol::auth::{
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,6 +76,22 @@ impl GatewayCallbacks for CmuxGateway {
     fn request_wake_watch(&self) {
         self.spawn_wake_watch();
     }
+}
+
+/// Frames read ahead per connection while one request runs.
+const MAX_BACKLOG: usize = 64;
+
+/// The request id when `frame` is the phone's liveness probe (`diagnostics.stats`).
+fn probe_id(frame: &Option<Result<Message, tokio_tungstenite::tungstenite::Error>>) -> Option<Value> {
+    let Some(Ok(Message::Text(text))) = frame else {
+        return None;
+    };
+    // Cheap length check first: uploads are ~1 MB of JSON and must not be parsed twice.
+    if text.len() > 512 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    (v["method"] == "diagnostics.stats").then(|| v["id"].clone())
 }
 
 /// Delivers one event frame to every authenticated client subscribed to the topic.
@@ -317,12 +333,27 @@ impl CmuxGateway {
 
         // Spawn writer task
         let session_writer = session.clone();
-        let writer_handle = tokio::spawn(async move {
+        let mut writer_handle = tokio::spawn(async move {
             session_writer.run_writer(&mut ws_sink, control_rx).await;
         });
 
         // Reader loop
-        while let Some(msg_res) = ws_stream.next().await {
+        let mut writer_done = false;
+        // Frames that arrived while a request was running, still handled strictly in order.
+        let mut backlog = VecDeque::new();
+        // Without a writer no request can be answered: drop the socket so the phone reconnects.
+        while !session.is_closed() {
+            let next = match backlog.pop_front() {
+                Some(next) => next,
+                None => tokio::select! {
+                    next = ws_stream.next() => next,
+                    _ = &mut writer_handle => {
+                        writer_done = true;
+                        break;
+                    }
+                },
+            };
+            let Some(msg_res) = next else { break };
             let msg = match msg_res {
                 Ok(m) => m,
                 Err(e) => {
@@ -444,7 +475,27 @@ impl CmuxGateway {
                 callbacks: self.as_ref(),
             };
 
-            if let Err(e) = dispatch_rpc(ctx, req_id, method, params).await {
+            let mut request = std::pin::pin!(dispatch_rpc(ctx, req_id, method, params));
+            // Keep reading meanwhile: a slow cmux must not delay pongs or the phone's liveness probe.
+            let result = loop {
+                let ended = matches!(
+                    backlog.back(),
+                    Some(None | Some(Err(_)) | Some(Ok(Message::Close(_))))
+                );
+                tokio::select! {
+                    result = &mut request => break result,
+                    next = ws_stream.next(), if !ended && backlog.len() < MAX_BACKLOG => {
+                        match probe_id(&next) {
+                            Some(id) => {
+                                let res = json!({"id": id, "result": self.stats.snapshot()});
+                                let _ = session.enqueue_control(res, false).await;
+                            }
+                            None => backlog.push_back(next),
+                        }
+                    }
+                }
+            };
+            if let Err(e) = result {
                 debug!("RPC dispatch error for {}: {}", session_id, e);
             }
         }
@@ -456,7 +507,9 @@ impl CmuxGateway {
         // this call cannot strand state even if one host clear is slow.
         session.close();
         self.viewport_leases.release_session(&session_id).await;
-        let _ = timeout(Duration::from_secs(2), writer_handle).await;
+        if !writer_done {
+            let _ = timeout(Duration::from_secs(2), writer_handle).await;
+        }
 
         let mut guard = self.clients.lock();
         guard.retain(|c| c.session_id != session_id);
