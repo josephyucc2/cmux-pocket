@@ -157,7 +157,14 @@ class UpdateManager(
                 val r = callRpc("update.download", buildJsonObject {
                     put("offset", offset); put("length", DOWNLOAD_CHUNK)
                 }, 30_000).jsonObject
-                if (r["size"]?.jsonPrimitive?.longOrNull != info.size) throw IllegalStateException("檔案大小不符")
+                if (r["size"]?.jsonPrimitive?.longOrNull != info.size) {
+                    // A newer build replaced the APK: drop the partial and re-read latest.json instead of
+                    // looping on the stale info every reconnect.
+                    withContext(io) { part.delete() }
+                    _state.value = UpdateState.Idle
+                    check(manual = true)
+                    return
+                }
                 val b64 = r["data_base64"]?.jsonPrimitive?.contentOrNull ?: throw IllegalStateException("缺少資料")
                 val n = withContext(io) {
                     val data = Base64.getDecoder().decode(b64)

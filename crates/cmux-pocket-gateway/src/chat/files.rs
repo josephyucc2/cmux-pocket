@@ -126,16 +126,19 @@ pub fn read_file(
 /// Cached JPEG thumbnail via macOS `sips`; None = serve the original.
 fn thumbnail_for(src: &Path, meta: &fs::Metadata, px: u32) -> Option<(PathBuf, u64)> {
     use std::hash::{Hash, Hasher};
-    let dir = PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/cmux-pocket-chat/thumbs");
+    let dir = thumb_dir()?;
     private_dir(&dir).ok()?;
     let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (src, meta.len(), mtime, px).hash(&mut h);
     let dest = dir.join(format!("{:016x}.jpg", h.finish()));
     if let Ok(m) = fs::metadata(&dest) {
+        let _ = File::options().write(true).open(&dest).and_then(|f| f.set_modified(std::time::SystemTime::now())); // LRU touch
         return (m.len() < meta.len()).then_some((dest, m.len()));
     }
-    let tmp = dir.join(format!("{:016x}.{}.tmp.jpg", h.finish(), std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{:016x}.{}.{seq}.tmp.jpg", h.finish(), std::process::id()));
     let mut child = std::process::Command::new("/usr/bin/sips")
         .args(["-Z", &px.to_string(), "-s", "format", "jpeg"])
         .arg(src)
@@ -165,6 +168,49 @@ fn thumbnail_for(src: &Path, meta: &fs::Metadata, px: u32) -> Option<(PathBuf, u
         return None;
     }
     Some((dest, len))
+}
+
+/// Thumbnail cache dir (None without $HOME).
+pub fn thumb_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/cmux-pocket-chat/thumbs"))
+}
+
+/// Deletes least-recently-modified files in `dir` until the total is at most `low` bytes,
+/// but only when it exceeds `high`.
+pub fn prune_dir(dir: &Path, high: u64, low: u64) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then_some(())?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    if total <= high {
+        return;
+    }
+    files.sort();
+    for (_, len, p) in files {
+        if total <= low {
+            break;
+        }
+        if fs::remove_file(&p).is_ok() {
+            total -= len;
+        }
+    }
+}
+
+/// Prune at startup and hourly.
+pub async fn run_thumb_pruner() {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        if let Some(dir) = thumb_dir() {
+            let _ = tokio::task::spawn_blocking(move || prune_dir(&dir, 200 << 20, 150 << 20)).await;
+        }
+    }
 }
 
 /// Splits an uploaded name into a safe (stem, extension) pair.
@@ -292,6 +338,20 @@ mod tests {
 
     fn data_of(v: &Value) -> Vec<u8> {
         B64.decode(v["data_base64"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn prune_drops_oldest_first() {
+        let dir = scratch("prune");
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            let f = File::create(dir.join(name)).unwrap();
+            f.set_len(10).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + i as u64)).unwrap();
+        }
+        prune_dir(&dir, 30, 10); // not over the high mark
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        prune_dir(&dir, 25, 10);
+        assert!(!dir.join("a").exists() && !dir.join("b").exists() && dir.join("c").exists());
     }
 
     #[test]

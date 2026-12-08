@@ -108,11 +108,9 @@ pub(crate) async fn handle_scroll(
             });
             ctx.session.send_json(res).await?;
 
-            let event_msg = json!({
-                "event": "terminal.render_grid",
-                "data": serde_json::to_value(frame)?,
-            });
-            ctx.session.send_json(event_msg).await?;
+            ctx.session
+                .send_render_grid_direct(serde_json::to_value(frame)?)
+                .await?;
         }
         Err(e) => {
             warn!("handle_scroll failed for {}: {}", surf_id, e);
@@ -160,11 +158,7 @@ pub(crate) async fn handle_replay(
             });
             ctx.session.send_json(res).await?;
 
-            let event_msg = json!({
-                "event": "terminal.render_grid",
-                "data": frame_val,
-            });
-            ctx.session.send_json(event_msg).await?;
+            ctx.session.send_render_grid_direct(frame_val).await?;
         }
         Err(e) => {
             warn!("get_snapshot failed for {}: {}", surf_id, e);

@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -92,10 +93,29 @@ class ConnectionReadinessTest {
         }
     }
 
+    @Test
+    fun visibilityChangedWhileTheReconnectSendIsInFlightReachesTheGateway() = runBlocking {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        val firstArrived = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        withGateway(onVisibility = { params ->
+            sent.add(params["visible"]!!.jsonPrimitive.content.toBoolean())
+            if (sent.size == 1) { firstArrived.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        }) { model ->
+            withContext(Dispatchers.IO) { assertTrue(firstArrived.await(8, java.util.concurrent.TimeUnit.SECONDS)) }
+            model.setChatForeground(false) // app backgrounded while the bootstrap send awaits its reply
+            release.countDown()
+            withTimeout(8_000) { model.connectionReadiness.first { it.ready } }
+            withTimeout(8_000) { while (sent.lastOrNull() != false) delay(20) }
+            assertEquals(false, sent.last())
+        }
+    }
+
     private suspend fun withGateway(
         workspaceError: Boolean = false,
         rejectToken: Boolean = false,
         ignoreWorkspaces: Boolean = false,
+        onVisibility: (JsonObject) -> Unit = {},
         check: suspend (TerminalViewModel) -> Unit,
     ) {
         Dispatchers.setMain(Dispatchers.Unconfined)
@@ -109,6 +129,7 @@ class ConnectionReadinessTest {
                 }
                 val method = request["method"]?.jsonPrimitive?.content
                 if (ignoreWorkspaces && method == "mobile.workspace.list") return
+                if (method == "mobile.client.visibility") onVisibility(request["params"]!!.jsonObject)
                 val result: JsonElement = Json.parseToJsonElement(
                     when (method) {
                         "mobile.workspace.list" -> "{\"workspaces\":[]}"

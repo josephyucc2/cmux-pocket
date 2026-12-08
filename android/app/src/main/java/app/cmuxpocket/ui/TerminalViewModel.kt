@@ -731,14 +731,15 @@ class TerminalViewModel : ViewModel() {
                 )
                 if (generation == connectionGeneration) {
                     updateWorkspaces(handshake.workspaces, syncReconciledFocus = false)
-                    // Gateway state is per-connection (defaults visible/terminal): always re-send.
-                    clientVisibility(chatForeground.value, chatMode.value, _selectedSurfaceId.value)
-                        .let { wsClient.sendVisibility(it.visible, it.view, it.surfaceId) }
                     _selectedSurfaceId.value?.let { surfaceId ->
                         wsClient.focusSurface(surfaceId)
                         requestSingleFlightReplay(surfaceId)
                     }
                     _syncPhase.value = AppSyncPhase.READY
+                    // Gateway state is per-connection (defaults visible/terminal): always re-send, after READY so
+                    // a change made during sync (dropped by the READY-gated collector) is not lost.
+                    clientVisibility(chatForeground.value, chatMode.value, _selectedSurfaceId.value)
+                        .let { wsClient.sendVisibility(it.visible, it.view, it.surfaceId) }
                     _statusMessage.value = "Ready"
                     _connectionReadiness.value = ConnectionReadiness(
                         step = ConnectionStep.READY,

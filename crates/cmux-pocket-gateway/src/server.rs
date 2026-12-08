@@ -507,9 +507,11 @@ impl CmuxGateway {
         });
 
         let stats_handle = tokio::spawn(self.stats.clone().run_rollover());
+        let thumb_handle = tokio::spawn(crate::chat::files::run_thumb_pruner());
 
         let mut guard = self.tasks.lock();
         guard.push(stats_handle);
+        guard.push(thumb_handle);
         guard.push(chat_handle);
         guard.push(screen_handle);
         guard.push(tree_handle);

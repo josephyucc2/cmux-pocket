@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::time::{sleep, timeout};
 use tracing::debug;
 
@@ -86,6 +86,12 @@ fn cursor_of(out: &ReadOut) -> Cursor {
         file_id: out.file_id,
         offset: out.offset,
     }
+}
+
+/// The stat to skip on next round: only once the read reached the stat'd length, since a
+/// capped read (INCREMENT_BYTES) of a file that then stops changing must keep going.
+fn settled_stat(stat: Option<(u64, SystemTime)>, out: &ReadOut) -> Option<(u64, SystemTime)> {
+    stat.filter(|(len, _)| out.offset >= *len)
 }
 
 async fn read_blocking(path: PathBuf, after: Option<Cursor>) -> Result<ReadOut, CmuxError> {
@@ -190,9 +196,11 @@ async fn poll_client(
                 client.update_chat_watch(generation, next);
                 return;
             }
-            next.last_stat = stat;
             match read_blocking(path, (!changed).then_some(next.cursor)).await {
-            Ok(out) => out,
+            Ok(out) => {
+                next.last_stat = settled_stat(stat, &out);
+                out
+            }
             Err(e) => {
                 debug!("chat transcript read failed: {e}");
                 next.last_stat = None;
@@ -233,5 +241,37 @@ impl ChatPoller {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capped_read_keeps_going_until_eof() {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::env::temp_dir().join(format!("cmux-pocket-chat-cap-{}.jsonl", std::process::id()));
+        let line = format!("{}\n", json!({"type":"user","uuid":"u","message":{"role":"user","content":"x".repeat(1000)}}));
+        let n = 3_000; // ~3 MB > INCREMENT_BYTES
+        std::fs::write(&path, line.repeat(n)).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let stat = Some((meta.len(), meta.modified().unwrap()));
+        let mut cur = Cursor { file_id: meta.ino(), offset: 0 };
+        let (mut got, mut rounds) = (0, 0);
+        loop {
+            let out = read_chat(&path, Some(cur)).unwrap();
+            got += out.items.len();
+            cur = cursor_of(&out);
+            rounds += 1;
+            // File never changes, yet the stat must stay unset until EOF.
+            if settled_stat(stat, &out).is_some() {
+                break;
+            }
+            assert!(rounds < 20);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(rounds > 1);
+        assert_eq!(got, n);
     }
 }

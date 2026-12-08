@@ -48,11 +48,9 @@ pub(crate) async fn handle_subscribe(
             let _guard = lock.lock().await;
             if let Ok(snapshot) = ctx.backend.get_snapshot(&sid, 0).await {
                 ctx.health.mark_healthy();
-                let frame_msg = json!({
-                    "event": "terminal.render_grid",
-                    "data": serde_json::to_value(snapshot)?,
-                });
-                ctx.session.send_json(frame_msg).await?;
+                ctx.session
+                    .send_render_grid_direct(serde_json::to_value(snapshot)?)
+                    .await?;
             }
         }
     }

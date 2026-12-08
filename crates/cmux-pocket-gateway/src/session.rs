@@ -186,6 +186,16 @@ impl ClientSession {
         self.state.lock().last_render_sig = None;
     }
 
+    /// Sends a `terminal.render_grid` frame directly (bypassing the poller) and forgets the
+    /// last polled signature, so the poller re-sends even if the screen returns to its last frame.
+    pub async fn send_render_grid_direct(&self, data: Value) -> Result<(), GatewayError> {
+        let r = self
+            .send_json(serde_json::json!({"event": "terminal.render_grid", "data": data}))
+            .await;
+        self.reset_render_sig();
+        r
+    }
+
     /// Like `enqueue_render_frame`, but skips a frame whose content signature equals the last one queued.
     pub fn enqueue_render_frame_if_changed(
         &self,
@@ -534,4 +544,31 @@ fn encode(raw: String, compress: bool) -> (Message, usize) {
     }
     let n = raw.len();
     (Message::Text(raw), n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn direct_send_clears_poller_sig() {
+        let (s, mut rx) = ClientSession::new("t".into());
+        s.set_active_surface(Some("s1".into()));
+        let g = s.focus_generation();
+        let a = json!({"full": true, "n": 1});
+        assert!(s.enqueue_render_frame_if_changed("s1", g, a.clone(), 1));
+        // direct send B (drain control queue so send completes)
+        let h = tokio::spawn(async move { while let Some(m) = rx.recv().await {
+                if let Some(a) = m.ack_sender {
+                    let _ = a.send(Ok(()));
+                }
+            }
+        });
+        s.send_render_grid_direct(json!({"n": 2})).await.unwrap();
+        // screen returns to A: poller must queue it again
+        assert!(s.enqueue_render_frame_if_changed("s1", g, a, 1));
+        assert!(s.state.lock().latest_render_frame.is_some());
+        h.abort();
+    }
 }
