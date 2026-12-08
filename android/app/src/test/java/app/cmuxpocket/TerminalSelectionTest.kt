@@ -5,6 +5,7 @@ import app.cmuxpocket.ui.FrozenTerminalViewport
 import app.cmuxpocket.ui.TerminalCellPosition
 import app.cmuxpocket.ui.TerminalSelectionState
 import app.cmuxpocket.ui.beginWordSelection
+import app.cmuxpocket.ui.extractScreenText
 import app.cmuxpocket.ui.extractSelectedText
 import app.cmuxpocket.ui.freezeTerminalViewport
 import app.cmuxpocket.ui.selectedColumnRange
@@ -89,6 +90,101 @@ class TerminalSelectionTest {
     }
 
     @Test
+    fun copyAsOneLineJoinsClaudeCommandWrappedAtArguments() {
+        val selection = selectRows(
+            "  curl --fail --silent --show-error",
+            "    --header 'Accept: application/json'",
+            "    https://api.github.com/repos/manaflow-ai/cmux",
+            columns = 52
+        )
+
+        assertEquals(
+            "curl --fail --silent --show-error --header 'Accept: application/json' https://api.github.com/repos/manaflow-ai/cmux",
+            extractSelectedText(selection, singleLine = true)
+        )
+    }
+
+    @Test
+    fun copyAsOneLineRemovesClaudeBulletAndGutter() {
+        val selection = selectRows(
+            "⏺  ./gradlew :app:testDebugUnitTest",
+            "│  :app:assembleDebug",
+            "⎿  --console=plain",
+            columns = 42
+        )
+
+        assertEquals(
+            "./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain",
+            extractSelectedText(selection, singleLine = true)
+        )
+    }
+
+    @Test
+    fun bothCopyModesJoinSoftWrapFromPartiallySelectedFirstRow() {
+        val selection = selectRows("❯ git checkout feat/term", "inal-copy-oneline", columns = 24)
+            .copy(startHandle = TerminalCellPosition(0, 2))
+
+        val command = "git checkout feat/terminal-copy-oneline"
+        assertEquals(command, extractSelectedText(selection))
+        assertEquals(command, extractSelectedText(selection, singleLine = true))
+    }
+
+    @Test
+    fun softWrapUsesDisplayWidthOfFinalWideCharacter() {
+        val firstRow = asciiRow("cat ") + listOf(
+            TerminalCell(text = "測", width = 2),
+            TerminalCell(text = "", width = 0)
+        )
+        val viewport = FrozenTerminalViewport(listOf(firstRow, asciiRow(".txt")), columns = 6, rows = 2)
+        val selection = TerminalSelectionState(viewport, TerminalCellPosition(0, 0), TerminalCellPosition(1, 3))
+
+        assertEquals("cat 測.txt", extractSelectedText(selection))
+        assertEquals("cat 測.txt", extractSelectedText(selection, singleLine = true))
+    }
+
+    @Test
+    fun copyAsOneLinePreservesShellContinuationAndItsIndentation() {
+        val selection = selectRows(
+            "  git fetch origin \\",
+            "    && git switch feat/terminal-copy-oneline",
+            "    && git status --short",
+            columns = 52
+        )
+
+        assertEquals(
+            "git fetch origin \\\n  && git switch feat/terminal-copy-oneline && git status --short",
+            extractSelectedText(selection, singleLine = true)
+        )
+    }
+
+    @Test
+    fun bothCopyModesPreserveHeredocContentsAndBlankLines() {
+        val lines = arrayOf("cat <<'EOF' > config.yml", "services:", "  gateway:", "", "    enabled: true", "EOF")
+        val selection = selectRows(*lines, columns = 30)
+
+        assertEquals(lines.joinToString("\n"), extractSelectedText(selection))
+        assertEquals(lines.joinToString("\n"), extractSelectedText(selection, singleLine = true))
+    }
+
+    @Test
+    fun quotedRedirectAndHereStringStillJoinClaudeRows() {
+        val selection = selectRows("printf '%s\\n' '<<EOF' <<<", "  'hello world'", columns = 30)
+
+        assertEquals(
+            "printf '%s\\n' '<<EOF' <<< 'hello world'",
+            extractSelectedText(selection, singleLine = true)
+        )
+    }
+
+    @Test
+    fun screenCopyAlsoJoinsSoftWrapAndPreservesHardBreak() {
+        val grid = listOf(asciiRow("git checkou"), asciiRow("t main"), asciiRow("git status"))
+
+        assertEquals("git checkout main\ngit status", extractScreenText(grid, columns = 11, singleLine = false))
+        assertEquals("git checkout main git status", extractScreenText(grid, columns = 11, singleLine = true))
+    }
+
+    @Test
     fun frozenViewportDoesNotFollowIncomingRows() {
         val source = mutableListOf(asciiRow("old "))
         val viewport = freezeTerminalViewport(source, columns = 4, rows = 1)
@@ -101,6 +197,11 @@ class TerminalSelectionTest {
         source[0] = asciiRow("new ")
 
         assertEquals("old", extractSelectedText(selection))
+    }
+
+    private fun selectRows(vararg lines: String, columns: Int): TerminalSelectionState {
+        val viewport = FrozenTerminalViewport(lines.map(::asciiRow), columns = columns, rows = lines.size)
+        return TerminalSelectionState(viewport, TerminalCellPosition(0, 0), TerminalCellPosition(lines.lastIndex, columns - 1))
     }
 
     private fun viewport(row: List<TerminalCell>, columns: Int): FrozenTerminalViewport {

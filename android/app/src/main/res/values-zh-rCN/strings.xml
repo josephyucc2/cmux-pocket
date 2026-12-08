@@ -30,6 +30,7 @@
     <!-- Contextual action bubble -->
     <string name="bubble_copy_selection">复制选中内容</string>
     <string name="bubble_copy_screen">复制屏幕内容</string>
+    <string name="bubble_copy_single_line">复制成一行</string>
     <string name="bubble_paste">粘贴至光标处</string>
     <string name="bubble_interrupt">发送中断 (Ctrl+C)</string>
     <string name="bubble_clear">清空屏幕 (Clear)</string>
@@ -40,6 +41,7 @@
     <string name="canvas_selection_start_handle">选区起点手柄</string>
     <string name="canvas_selection_end_handle">选区终点手柄</string>
     <string name="canvas_copied_selection">已复制选中终端内容</string>
+    <string name="canvas_copy_preserved_newlines">含多行，已保留换行</string>
     <string name="canvas_pasted">已粘贴剪贴板内容</string>
     <string name="canvas_interrupt_sent">已发送中断 (Ctrl+C)</string>
     <string name="canvas_cleared">终端画布已清屏</string>

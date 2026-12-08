@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bubble_copy_single_line">複製成一行</string>
+    <string name="canvas_copy_preserved_newlines">含多行，已保留換行</string>
+</resources>

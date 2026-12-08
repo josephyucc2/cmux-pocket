@@ -648,7 +648,7 @@ fun TerminalCanvas(
         val bubblePos = contextualBubbleOffset
         if (bubblePos != null) {
             val bubbleWidthPx = with(density) { 190.dp.toPx() }
-            val bubbleHeightPx = with(density) { 180.dp.toPx() }
+            val bubbleHeightPx = with(density) { 220.dp.toPx() }
             // The breadcrumb pill floats over the top of the canvas; keep the bubble clear of it
             // so the two never overlap (status bar inset + pill height + margins).
             val floatingChromePx = WindowInsets.statusBars.getTop(density) + with(density) { 60.dp.toPx() }
@@ -659,27 +659,32 @@ fun TerminalCanvas(
                 else (bubblePos.y + 16f).coerceIn(floatingChromePx, lowestTop)
             }
 
+            fun copyTerminalText(singleLine: Boolean) {
+                val currentSel = selectionState
+                val textToCopy = if (currentSel != null) {
+                    extractSelectedText(currentSel, singleLine)
+                } else {
+                    extractScreenText(currentEffectiveGrid, effectiveSourceCols, singleLine)
+                }
+                if (textToCopy.isNotEmpty()) {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val clip = ClipData.newPlainText("cmux terminal content", textToCopy)
+                    clipboard.setPrimaryClip(clip)
+                    val message = if (singleLine && '\n' in textToCopy) {
+                        R.string.canvas_copy_preserved_newlines
+                    } else {
+                        R.string.canvas_copied_selection
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+                clearSelection()
+            }
+
             ContextualActionBubble(
                 offset = IntOffset(clampedX.roundToInt(), clampedY.roundToInt()),
                 hasSelection = selectionState != null,
-                onCopy = {
-                    val currentSel = selectionState
-                    val textToCopy = if (currentSel != null) {
-                        extractSelectedText(currentSel)
-                    } else {
-                        currentEffectiveGrid.joinToString("\n") { row ->
-                            row.map { it.text }.joinToString("").trimEnd()
-                        }.trim()
-                    }
-                    if (textToCopy.isNotEmpty()) {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText("cmux terminal content", textToCopy)
-                        clipboard.setPrimaryClip(clip)
-                        Toast.makeText(context, context.getString(R.string.canvas_copied_selection), Toast.LENGTH_SHORT).show()
-                    }
-                    clearSelection()
-                    contextualBubbleOffset = null
-                },
+                onCopy = { copyTerminalText(singleLine = false) },
+                onCopySingleLine = { copyTerminalText(singleLine = true) },
                 onPaste = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val clip = clipboard.primaryClip

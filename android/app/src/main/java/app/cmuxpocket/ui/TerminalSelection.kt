@@ -111,31 +111,86 @@ fun selectedColumnRange(selection: TerminalSelectionState, row: Int): IntRange? 
     return first.coerceAtLeast(0)..last.coerceAtMost(selection.viewport.columns - 1)
 }
 
-fun extractSelectedText(selection: TerminalSelectionState): String {
+fun extractSelectedText(selection: TerminalSelectionState, singleLine: Boolean = false): String {
     val (start, end) = selection.normalizedBounds()
-    val lines = ArrayList<String>(end.row - start.row + 1)
-
-    for (row in start.row..end.row) {
-        val range = selectedColumnRange(selection, row) ?: continue
-        val text = StringBuilder()
-        var column = range.first
-        while (column <= range.last) {
-            val leading = leadingColumn(selection.viewport.grid, row, column)
-            val cell = cellAt(selection.viewport.grid, row, leading)
-            val width = cellDisplayWidth(selection.viewport.grid, row, leading)
-            if (leading >= range.first) {
-                when {
-                    cell == null -> text.append(' ')
-                    cell.text.isEmpty() -> repeat(width) { text.append(' ') }
-                    else -> text.append(cell.text)
-                }
-            }
-            column = maxOf(column + 1, leading + width)
-        }
-        lines += text.toString().trimEnd()
+    val viewport = selection.viewport
+    val rows = (start.row..end.row).map { row ->
+        val range = checkNotNull(selectedColumnRange(selection, row))
+        extractCopyRow(viewport.grid, viewport.columns, row, range)
     }
+    return formatCopyRows(rows, singleLine)
+}
 
-    return lines.joinToString("\n")
+internal fun extractScreenText(
+    grid: List<List<TerminalCell>>,
+    columns: Int,
+    singleLine: Boolean
+): String {
+    val rows = grid.indices.map { row -> extractCopyRow(grid, columns, row, 0 until columns) }
+    return formatCopyRows(rows, singleLine).trim()
+}
+
+private data class CopyRow(val text: String, val fillsWidth: Boolean)
+
+private fun extractCopyRow(
+    grid: List<List<TerminalCell>>,
+    columns: Int,
+    row: Int,
+    range: IntRange
+): CopyRow {
+    val text = StringBuilder()
+    var contentEnd = 0
+    var column = range.first
+    while (column <= range.last) {
+        val leading = leadingColumn(grid, row, column)
+        val cell = cellAt(grid, row, leading)
+        val width = cellDisplayWidth(grid, row, leading)
+        if (leading >= range.first) {
+            val cellText = cell?.text.orEmpty()
+            if (cellText.isEmpty()) {
+                repeat(width) { text.append(' ') }
+            } else {
+                text.append(cellText)
+                if (cellText.isNotBlank()) contentEnd = leading + width
+            }
+        }
+        column = maxOf(column + 1, leading + width)
+    }
+    // The render grid has no wrap flag. Count occupied display columns, including wide cells.
+    return CopyRow(text.toString().trimEnd(), range.last == columns - 1 && contentEnd == columns)
+}
+
+private val claudeCopyPrefix = Regex("""^([ \t]*)(?:[│┃║⎿][ \t]?|[⏺●•][ \t]{1,2})""")
+
+// Skip quoted strings, escaped characters, and here-strings before looking for a heredoc operator.
+private val shellCopyToken = Regex("""'[^']*'|"(?:[^"\\]|\\.)*"|\\.|<<<|(<<-?[ \t]*[^\s<>=&|;()])""")
+
+private fun formatCopyRows(rows: List<CopyRow>, singleLine: Boolean): String {
+    val logicalText = buildString {
+        rows.forEachIndexed { index, row ->
+            val text = if (singleLine) row.text.replaceFirst(claudeCopyPrefix, "$1") else row.text
+            append(text)
+            if (index < rows.lastIndex && (!row.fillsWidth || singleLine && text.endsWith('\\'))) {
+                append('\n')
+            }
+        }
+    }
+    if (!singleLine) return logicalText
+
+    val dedented = logicalText.trimIndent().trim()
+    if (shellCopyToken.findAll(dedented).any { it.groups[1] != null }) return dedented
+
+    return buildString {
+        dedented.lineSequence().forEach { line ->
+            if (lastOrNull() == '\n') {
+                append(line)
+            } else if (line.isNotBlank()) {
+                if (isNotEmpty()) append(' ')
+                append(line.trimStart())
+            }
+            if (line.endsWith('\\') || line.isBlank() && lastOrNull() == '\n') append('\n')
+        }
+    }.trim()
 }
 
 fun cellDisplayWidth(grid: List<List<TerminalCell>>, row: Int, column: Int): Int {
