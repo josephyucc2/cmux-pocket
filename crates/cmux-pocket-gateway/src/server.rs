@@ -30,6 +30,7 @@ use crate::host::{SharedHostController, UnsupportedHostController};
 use crate::identity::SurfaceIdentityMap;
 use crate::poller::{ScreenPoller, TreePoller};
 use crate::session::ClientSession;
+use crate::stats::GatewayStats;
 use crate::surface_locks::SurfaceLockManager;
 use crate::viewport::ViewportLeaseManager;
 
@@ -56,6 +57,7 @@ pub struct CmuxGateway {
     refresh_trigger: Arc<Notify>,
     shutdown_notify: Arc<Notify>,
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    stats: Arc<GatewayStats>,
 }
 
 #[async_trait]
@@ -90,6 +92,10 @@ async fn broadcast_clients(
     });
 
     for client in client_list {
+        // Backgrounded phones skip tree updates; they get one sync when they return.
+        if event_name == "workspace.tree" && !client.is_visible() {
+            continue;
+        }
         if client.is_authenticated() && client.is_subscribed_to(event_name) {
             let _ = client.send_json(event_msg.clone()).await;
         }
@@ -143,6 +149,7 @@ impl CmuxGateway {
             refresh_trigger: Arc::new(Notify::new()),
             shutdown_notify: Arc::new(Notify::new()),
             tasks: Arc::new(Mutex::new(Vec::new())),
+            stats: GatewayStats::new(),
         })
     }
 
@@ -263,7 +270,7 @@ impl CmuxGateway {
         };
 
         let session_id = uuid::Uuid::new_v4().to_string();
-        let (session, control_rx) = ClientSession::new(session_id.clone());
+        let (session, control_rx) = ClientSession::with_stats(session_id.clone(), self.stats.clone());
 
         {
             let mut guard = self.clients.lock();
@@ -344,9 +351,12 @@ impl CmuxGateway {
                             PROTOCOL_SERVER_VERSION,
                             capabilities,
                         );
-                        let _ = session
-                            .send_json(serde_json::to_value(&auth_ok_payload).unwrap())
-                            .await;
+                        let mut auth_ok_val = serde_json::to_value(&auth_ok_payload).unwrap();
+                        if parsed.get("compression").and_then(|v| v.as_str()) == Some("deflate") {
+                            session.enable_compression();
+                            auth_ok_val["compression"] = json!("deflate");
+                        }
+                        let _ = session.send_json(auth_ok_val).await;
                     } else {
                         warn!(
                             "Client {} authentication rejected: invalid token",
@@ -384,6 +394,10 @@ impl CmuxGateway {
                 None => continue,
             };
             let params = parsed.get("params").cloned().unwrap_or_else(|| json!({}));
+            self.stats.record_inbound(method);
+            if let Some(id) = &req_id {
+                session.note_request(id, method);
+            }
 
             let ctx = DispatchContext {
                 session: &session,
@@ -440,6 +454,7 @@ impl CmuxGateway {
                 self_tree.backend.clone(),
                 self_tree.health.clone(),
                 self_tree.surface_identity.clone(),
+                self_tree.clients.clone(),
                 move |event, data| {
                     let self_b = self_tree.clone();
                     async move {
@@ -475,7 +490,10 @@ impl CmuxGateway {
             .await;
         });
 
+        let stats_handle = tokio::spawn(self.stats.clone().run_rollover());
+
         let mut guard = self.tasks.lock();
+        guard.push(stats_handle);
         guard.push(chat_handle);
         guard.push(screen_handle);
         guard.push(tree_handle);

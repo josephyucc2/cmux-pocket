@@ -14,6 +14,7 @@ use crate::surface_locks::SurfaceLockManager;
 use crate::viewport::ViewportLeaseManager;
 
 pub mod chat;
+pub mod client;
 pub mod events;
 pub mod host;
 pub mod surface;
@@ -98,6 +99,10 @@ pub async fn dispatch_rpc<'a>(
 
         "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer" | "file.read"
         | "file.upload" => chat::dispatch(&ctx, &id_val, method, &params).await,
+
+        "mobile.client.visibility" | "diagnostics.stats" => {
+            client::dispatch(&ctx, &id_val, method, &params).await
+        }
 
         _ => send_unknown_method(&ctx, &id_val, method).await,
     }

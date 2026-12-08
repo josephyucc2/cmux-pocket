@@ -11,6 +11,7 @@ pub mod identity;
 pub mod poller;
 pub mod server;
 pub mod session;
+pub mod stats;
 pub mod surface_locks;
 pub mod viewport;
 
@@ -30,6 +31,7 @@ pub use identity::SurfaceIdentityMap;
 pub use poller::{fanout_screen_snapshots, ScreenPoller, TreePoller};
 pub use server::CmuxGateway;
 pub use session::{ClientSession, ControlMessage, RenderSlot, SessionState};
+pub use stats::GatewayStats;
 pub use surface_locks::SurfaceLockManager;
 pub use viewport::{
     ViewportLeaseManager, ViewportReportOutcome, VIEWPORT_MAX_COLUMNS, VIEWPORT_MAX_ROWS,

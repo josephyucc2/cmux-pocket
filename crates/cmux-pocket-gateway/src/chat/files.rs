@@ -58,6 +58,7 @@ pub fn read_file(
     raw_path: &str,
     offset: Option<u64>,
     length: Option<u64>,
+    max_px: Option<u32>,
 ) -> Result<Value, String> {
     let canon_roots: Vec<PathBuf> = roots.iter().filter_map(|r| fs::canonicalize(r).ok()).collect();
     if canon_roots.is_empty() || raw_path.is_empty() || raw_path.contains('\0') {
@@ -90,18 +91,80 @@ pub fn read_file(
     if !meta.is_file() || meta.len() > limit {
         return Err(denied());
     }
-    let size = meta.len();
+    let orig_size = meta.len();
+    let mut mime = mime;
+    let mut thumbnail = false;
+    if let (Some(px), true) = (max_px, mime.starts_with("image/")) {
+        if let Some((tf, tlen)) = thumbnail_for(&canonical, &meta, px.clamp(64, 2048)) {
+            if let Ok(f) = File::open(&tf) {
+                file = f;
+                mime = "image/jpeg";
+                thumbnail = true;
+                let _ = tlen;
+            }
+        }
+    }
+    let size = if thumbnail { file.metadata().map_err(|_| denied())?.len() } else { orig_size };
     let start = offset.unwrap_or(0).min(size);
     let want = length.unwrap_or(size).min(size - start);
     file.seek(SeekFrom::Start(start)).map_err(|_| denied())?;
     let mut buf = Vec::new();
     file.take(want).read_to_end(&mut buf).map_err(|_| denied())?;
-    Ok(json!({
+    let mut out = json!({
         "path": canonical.to_string_lossy(),
         "mime": mime,
         "size": size,
         "data_base64": B64.encode(&buf),
-    }))
+    });
+    if thumbnail {
+        out["thumbnail"] = json!(true);
+        out["original_size"] = json!(orig_size);
+    }
+    Ok(out)
+}
+
+/// Cached JPEG thumbnail via macOS `sips`; None = serve the original.
+fn thumbnail_for(src: &Path, meta: &fs::Metadata, px: u32) -> Option<(PathBuf, u64)> {
+    use std::hash::{Hash, Hasher};
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/cmux-pocket-chat/thumbs");
+    private_dir(&dir).ok()?;
+    let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (src, meta.len(), mtime, px).hash(&mut h);
+    let dest = dir.join(format!("{:016x}.jpg", h.finish()));
+    if let Ok(m) = fs::metadata(&dest) {
+        return (m.len() < meta.len()).then_some((dest, m.len()));
+    }
+    let tmp = dir.join(format!("{:016x}.{}.tmp.jpg", h.finish(), std::process::id()));
+    let mut child = std::process::Command::new("/usr/bin/sips")
+        .args(["-Z", &px.to_string(), "-s", "format", "jpeg"])
+        .arg(src)
+        .arg("--out")
+        .arg(&tmp)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let len = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(u64::MAX);
+    if !success || len >= meta.len() || fs::rename(&tmp, &dest).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    Some((dest, len))
 }
 
 /// Splits an uploaded name into a safe (stem, extension) pair.
@@ -239,23 +302,23 @@ mod tests {
         fs::write(launch.join("b.PNG"), [1u8, 2, 3]).unwrap();
         let roots = vec![cwd.clone(), launch.clone()];
 
-        let v = read_file(&roots, None, "a.md", None, None).unwrap();
+        let v = read_file(&roots, None, "a.md", None, None, None).unwrap();
         assert_eq!(data_of(&v), b"# hello world");
         assert_eq!(v["mime"], "text/markdown");
         assert_eq!(v["size"], 13);
         assert_eq!(v["path"], cwd.join("a.md").to_string_lossy().as_ref());
 
-        let v = read_file(&roots, None, "b.PNG", None, None).unwrap();
+        let v = read_file(&roots, None, "b.PNG", None, None, None).unwrap();
         assert_eq!(v["mime"], "image/png");
 
         let abs = cwd.join("a.md");
-        let v = read_file(&roots, None, abs.to_str().unwrap(), Some(2), Some(5)).unwrap();
+        let v = read_file(&roots, None, abs.to_str().unwrap(), Some(2), Some(5), None).unwrap();
         assert_eq!(data_of(&v), b"hello");
         assert_eq!(v["size"], 13);
-        let v = read_file(&roots, None, "a.md", Some(100), Some(5)).unwrap();
+        let v = read_file(&roots, None, "a.md", Some(100), Some(5), None).unwrap();
         assert!(data_of(&v).is_empty());
 
-        let v = read_file(&roots, Some(&cwd), "~/a.md", None, None).unwrap();
+        let v = read_file(&roots, Some(&cwd), "~/a.md", None, None, None).unwrap();
         assert_eq!(data_of(&v), b"# hello world");
     }
 
@@ -276,7 +339,7 @@ mod tests {
         symlink(cwd.join("ok.md"), cwd.join("inside.md")).unwrap();
         fs::write(cwd.join("big.md"), vec![b'x'; (MAX_MARKDOWN_BYTES + 1) as usize]).unwrap();
         let roots = vec![cwd.clone()];
-        let read = |p: &str| read_file(&roots, None, p, None, None);
+        let read = |p: &str| read_file(&roots, None, p, None, None, None);
 
         assert!(read("ok.md").is_ok());
         assert!(read("inside.md").is_ok(), "symlink inside the root is fine");
@@ -296,7 +359,7 @@ mod tests {
         }
         let outside = base.join("outside.md");
         assert!(read(outside.to_str().unwrap()).is_err());
-        assert!(read_file(&[], None, "ok.md", None, None).is_err());
+        assert!(read_file(&[], None, "ok.md", None, None, None).is_err());
         // exactly at the limit is allowed
         fs::write(cwd.join("edge.md"), vec![b'x'; MAX_MARKDOWN_BYTES as usize]).unwrap();
         assert!(read("edge.md").is_ok());
@@ -367,6 +430,57 @@ mod tests {
         let esc = dir.join("escape");
         assert!(upload(&root, "a", b"x", Some(esc.to_str().unwrap())).is_err());
         assert_eq!(fs::read(&victim).unwrap(), b"v");
+    }
+
+    #[test]
+    fn thumbnails_are_smaller_jpeg_cached_and_optional() {
+        if !Path::new("/usr/bin/sips").exists() {
+            return;
+        }
+        let cwd = scratch("thumb");
+        // 600x600 BMP (uncompressed, big) converted to PNG with sips
+        let (w, h) = (600u32, 600u32);
+        let mut bmp = b"BM".to_vec();
+        let img = w * h * 3;
+        bmp.extend_from_slice(&(54 + img).to_le_bytes());
+        bmp.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+        bmp.extend_from_slice(&w.to_le_bytes());
+        bmp.extend_from_slice(&h.to_le_bytes());
+        bmp.extend_from_slice(&[1, 0, 24, 0, 0, 0, 0, 0]);
+        bmp.extend_from_slice(&img.to_le_bytes());
+        bmp.extend_from_slice(&[0; 16]);
+        bmp.extend((0..img).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8));
+        fs::write(cwd.join("s.bmp"), &bmp).unwrap();
+        let st = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png"])
+            .arg(cwd.join("s.bmp"))
+            .arg("--out")
+            .arg(cwd.join("big.png"))
+            .output()
+            .unwrap();
+        assert!(st.status.success());
+        let roots = vec![cwd.clone()];
+        let home = scratch("thumb-home");
+        // thumbnail_for reads $HOME; point it at scratch (tests in this module share the env)
+        std::env::set_var("HOME", &home);
+        let orig = read_file(&roots, None, "big.png", None, None, None).unwrap();
+        assert_eq!(orig["mime"], "image/png");
+        assert!(orig.get("thumbnail").is_none());
+        let t = read_file(&roots, None, "big.png", None, None, Some(64)).unwrap();
+        assert_eq!(t["mime"], "image/jpeg");
+        assert_eq!(t["thumbnail"], true);
+        assert_eq!(t["original_size"], orig["size"]);
+        assert!(t["size"].as_u64().unwrap() < orig["size"].as_u64().unwrap());
+        assert_eq!(data_of(&t).len() as u64, t["size"].as_u64().unwrap());
+        let dir = home.join("Library/Caches/cmux-pocket-chat/thumbs");
+        let n = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(n, 1);
+        let t2 = read_file(&roots, None, "big.png", Some(1), Some(10), Some(64)).unwrap();
+        assert_eq!(data_of(&t2).len(), 10);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "cache hit");
+        // non-images ignore max_px
+        fs::write(cwd.join("a.md"), "x").unwrap();
+        assert!(read_file(&roots, None, "a.md", None, None, Some(64)).unwrap().get("thumbnail").is_none());
     }
 
     trait ModeBits {

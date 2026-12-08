@@ -220,6 +220,13 @@ class TerminalViewModel : ViewModel() {
                 chat.bind(sid, phase == AppSyncPhase.READY, mode && fg, st)
             }.collect {}
         }
+        viewModelScope.launch {
+            combine(chatForeground, chatMode, _selectedSurfaceId) { fg, mode, sid -> clientVisibility(fg, mode, sid) }
+                .distinctUntilChanged()
+                .collect { v ->
+                    if (_syncPhase.value == AppSyncPhase.READY) wsClient.sendVisibility(v.visible, v.view, v.surfaceId)
+                }
+        }
     }
 
     init {
@@ -717,6 +724,9 @@ class TerminalViewModel : ViewModel() {
                 )
                 if (generation == connectionGeneration) {
                     updateWorkspaces(handshake.workspaces, syncReconciledFocus = false)
+                    // Gateway state is per-connection (defaults visible/terminal): always re-send.
+                    clientVisibility(chatForeground.value, chatMode.value, _selectedSurfaceId.value)
+                        .let { wsClient.sendVisibility(it.visible, it.view, it.surfaceId) }
                     _selectedSurfaceId.value?.let { surfaceId ->
                         wsClient.focusSurface(surfaceId)
                         requestSingleFlightReplay(surfaceId)
@@ -1357,6 +1367,7 @@ class TerminalViewModel : ViewModel() {
         widthRenewalJobs[surfaceId] = viewModelScope.launch {
             while (isActive) {
                 delay(PHONE_WIDTH_RENEW_INTERVAL_MS)
+                chatForeground.first { it } // no heartbeat timer work while backgrounded
                 val state = _phoneWidthStates.value[surfaceId] ?: break
                 if (!state.enabled || state.generation != generation) break
                 try {

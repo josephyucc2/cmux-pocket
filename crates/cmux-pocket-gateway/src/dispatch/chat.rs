@@ -152,9 +152,10 @@ async fn read_file(
     let path = path.to_string();
     let offset = params.get("offset").and_then(Value::as_u64);
     let length = params.get("length").and_then(Value::as_u64);
+    let max_px = params.get("max_px").and_then(Value::as_u64).map(|v| v.clamp(64, 2048) as u32);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let result = tokio::task::spawn_blocking(move || {
-        files::read_file(&roots, home.as_deref(), &path, offset, length)
+        files::read_file(&roots, home.as_deref(), &path, offset, length, max_px)
     })
     .await;
     match result {

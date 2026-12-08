@@ -404,7 +404,7 @@ class ChatController(
         dropAttachment(sid, id)
     }
 
-    override suspend fun readFile(path: String): ByteArray? {
+    override suspend fun readFile(path: String, maxPx: Int?): ByteArray? {
         val sid = cur ?: return null
         return try {
             val out = ByteArrayOutputStream()
@@ -412,6 +412,7 @@ class ChatController(
             while (true) {
                 val r = callRpc("file.read", buildJsonObject {
                     put("surface_id", sid); put("path", path); put("offset", out.size()); put("length", READ_CHUNK)
+                    if (maxPx != null) put("max_px", maxPx)
                 }, 30_000).jsonObject
                 val sz = r["size"]?.jsonPrimitive?.longOrNull ?: return null
                 if (size >= 0 && sz != size) return null
