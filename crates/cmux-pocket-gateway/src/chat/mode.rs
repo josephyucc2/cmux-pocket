@@ -2,9 +2,11 @@
 //! changed with Shift+Tab, which cycles through the modes the session offers.
 
 use cmux_pocket_cmux::{CmuxBackend, CmuxError, TerminalInputKind};
+use parking_lot::Mutex;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use super::menu::{last_input_box, parse_menu, unbox};
 
@@ -24,6 +26,18 @@ const SCREEN_LINES: usize = 120;
 const MAX_PRESSES: usize = 8;
 const READ_INTERVAL: Duration = Duration::from_millis(100);
 const READS_PER_PRESS: usize = 20;
+const SET_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Surfaces whose mode is being changed: two cycles at once would press past each other's target.
+static SWITCHING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+struct Switching<'a>(&'a str);
+
+impl Drop for Switching<'_> {
+    fn drop(&mut self) {
+        SWITCHING.lock().remove(self.0);
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct ModeState {
@@ -74,9 +88,24 @@ pub async fn get_mode(
     Ok(parse_mode(&backend.read_screen_text(surface_id, SCREEN_LINES).await?))
 }
 
+/// Changes the mode, one request per surface at a time and at most [SET_TIMEOUT].
+pub async fn set_mode(
+    backend: &Arc<dyn CmuxBackend>,
+    surface_id: &str,
+    target: &str,
+) -> Result<&'static str, SetModeError> {
+    if !SWITCHING.lock().insert(surface_id.to_string()) {
+        return Err(SetModeError::Refused("正在切換中"));
+    }
+    let _switching = Switching(surface_id);
+    timeout(SET_TIMEOUT, cycle_to(backend, surface_id, target))
+        .await
+        .unwrap_or(Err(SetModeError::Refused("切換模式逾時，請到終端確認")))
+}
+
 /// Presses Shift+Tab until `target` shows. In a permission dialog that key means
 /// "allow all edits", so every press needs a fresh read of an idle input box.
-pub async fn set_mode(
+async fn cycle_to(
     backend: &Arc<dyn CmuxBackend>,
     surface_id: &str,
     target: &str,

@@ -464,4 +464,23 @@ class ChatControllerTest {
         f.updates.emit(history("a", userItem("u", "x"), reset = false)); settle()
         assertEquals("claude-opus-5-5" to "high", f.controller.state.value.run { model to effort })
     }
+
+    @Test fun unreadablePermissionModeShowsAsUnknown() = runTest {
+        val f = Fixture(this); f.standard()
+        var reply: suspend (JsonObject) -> JsonElement = { buildJsonObject { put("mode", "plan") } }
+        f.handlers["chat.mode.get"] = { reply(it) }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        for (unreadable in listOf<suspend (JsonObject) -> JsonElement>({ buildJsonObject { put("mode", JsonNull) } }, { error("offline") })) {
+            f.controller.refreshMode(); settle()
+            assertEquals("plan", f.controller.state.value.mode)
+            val readable = reply
+            reply = unreadable
+            f.controller.refreshMode(); settle()
+            assertNull(f.controller.state.value.mode)
+            assertNull(f.controller.state.value.error)
+            reply = readable
+        }
+        assertEquals(R.string.chat_permission_unknown, app.cmuxpocket.chat.ui.otherModeLabel(null))
+    }
 }

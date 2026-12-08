@@ -87,19 +87,24 @@ pub(crate) async fn dispatch(
             Err(e) => backend_fail(ctx, id_val, e).await,
         },
         "chat.mode.set" => {
-            let result = mode::set_mode(ctx.backend, surface_id, text("mode").unwrap_or("")).await;
-            match result {
-                Ok(mode) => ok(ctx, id_val, json!({"mode": mode})).await?,
-                Err(mode::SetModeError::Invalid) => {
-                    fail(ctx, id_val, CODE_INVALID_PARAMS, "mode must be manual, accept_edits, plan or auto").await?
-                }
-                Err(mode::SetModeError::Unsupported) => {
-                    fail(ctx, id_val, CODE_MODE_UNSUPPORTED, "這個 session 不支援這個模式").await?
-                }
-                Err(mode::SetModeError::Refused(m)) => fail(ctx, id_val, CODE_BACKEND_UNAVAILABLE, m).await?,
-                Err(mode::SetModeError::Backend(e)) => backend_fail(ctx, id_val, e).await?,
-            }
-            ctx.callbacks.request_priority_refresh(surface_id.to_string());
+            let (session, id, backend) = (ctx.session.clone(), id_val.clone(), ctx.backend.clone());
+            let (surface_id, target) = (surface_id.to_string(), text("mode").unwrap_or("").to_string());
+            // The reader loop awaits dispatch inline; a slow cycle must not block terminal input.
+            tokio::spawn(async move {
+                let (code, message) = match mode::set_mode(&backend, &surface_id, &target).await {
+                    Ok(mode) => {
+                        let _ = session.send_json(json!({"id": id, "result": {"mode": mode}})).await;
+                        return;
+                    }
+                    Err(mode::SetModeError::Invalid) => {
+                        (CODE_INVALID_PARAMS, "mode must be manual, accept_edits, plan or auto".to_string())
+                    }
+                    Err(mode::SetModeError::Unsupported) => (CODE_MODE_UNSUPPORTED, "這個 session 不支援這個模式".to_string()),
+                    Err(mode::SetModeError::Refused(m)) => (CODE_BACKEND_UNAVAILABLE, m.to_string()),
+                    Err(mode::SetModeError::Backend(e)) => (CODE_BACKEND_UNAVAILABLE, format!("cmux unavailable: {e}")),
+                };
+                let _ = session.send_json(json!({"id": id, "error": {"code": code, "message": message}})).await;
+            });
             Ok(())
         }
         "file.read" => read_file(ctx, id_val, surface_id, params).await,

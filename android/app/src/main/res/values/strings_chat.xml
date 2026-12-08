@@ -45,7 +45,7 @@
     <string name="chat_to_bottom">捲到最新訊息</string>
     <string name="chat_open_terminal">切到終端</string>
     <string name="chat_permission">權限模式</string>
-    <string name="chat_permission_unknown">讀不到</string>
+    <string name="chat_permission_unknown">未知</string>
     <string name="chat_permission_bypass">Bypass permissions</string>
     <string name="chat_permission_dont_ask">Don\'t ask</string>
     <string name="chat_permission_title">選擇模式</string>

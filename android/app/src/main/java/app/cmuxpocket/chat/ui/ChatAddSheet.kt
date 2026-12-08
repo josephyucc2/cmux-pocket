@@ -120,16 +120,18 @@ private fun AddCard(icon: ImageVector, @StringRes label: Int, modifier: Modifier
     }
 }
 
+/** Name of a mode that is not in [MODES]; null is a mode the Gateway could not read. */
+@StringRes
+internal fun otherModeLabel(mode: String?): Int = when (mode) {
+    "bypass" -> R.string.chat_permission_bypass
+    "dont_ask" -> R.string.chat_permission_dont_ask
+    else -> R.string.chat_permission_unknown
+}
+
 @Composable
 private fun PermissionRow(mode: String?, onClick: () -> Unit) {
     val look = MODES.find { it.mode.wire == mode }
-    val name = look?.title ?: stringResource(
-        when (mode) {
-            "bypass" -> R.string.chat_permission_bypass
-            "dont_ask" -> R.string.chat_permission_dont_ask
-            else -> R.string.chat_permission_unknown
-        },
-    )
+    val name = look?.title ?: stringResource(otherModeLabel(mode))
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(16.dp)).background(ChatColors.composer)
             .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp),
