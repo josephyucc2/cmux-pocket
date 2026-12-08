@@ -319,10 +319,18 @@ fun modelAlias(id: String?): String? = id?.let { m ->
 
 private val ONE_M_MODELS = listOf("opus", "sonnet")
 
-/** The sheet's rows: the four models, plus the current 1M variant right under its model so it is not lost. */
-fun modelOptions(current: String?): List<String> =
-    if (current != null && current.endsWith(ONE_M)) MODEL_ALIASES.flatMap { if (it + ONE_M == current) listOf(it, current) else listOf(it) }
-    else MODEL_ALIASES
+/** The sheet's rows: fixed, Opus（1M） right after Opus. */
+val MODEL_OPTIONS = listOf("opus", "opus[1m]", "sonnet", "haiku", "fable")
+
+/**
+ * The row to check. Null = unknown: for opus/sonnet the 1M-ness cannot be read (no default, or the session started
+ * on another model), so neither row is checked. haiku / fable have no 1M variant.
+ */
+fun currentModelOption(model: String?, defaultModel: String?): String? {
+    val base = modelAlias(model)?.removeSuffix(ONE_M) ?: return null
+    if (base !in ONE_M_MODELS) return base
+    return defaultModel?.takeIf { it.removeSuffix(ONE_M) == base }
+}
 
 /** `opus[1m]` -> `Opus（1M）`. */
 fun modelOptionLabel(alias: String): String =

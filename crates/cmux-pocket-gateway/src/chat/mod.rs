@@ -9,7 +9,7 @@ pub mod transcript;
 use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, CmuxError};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::time::{sleep, timeout};
@@ -73,7 +73,18 @@ pub async fn lookup_session(
     }
 }
 
-fn payload(surface_id: &str, session_id: Option<&str>, out: &ReadOut) -> Value {
+/// The `model` in settings.json of the Claude config dir owning the transcript
+/// (`<config_dir>/projects/<project>/<session>.jsonl`): what `/model` saves, e.g. "opus[1m]".
+/// The transcript's own model ids never carry `[1m]`, so the phone uses this to tell them apart.
+/// shortcut: a `--model` launch flag or a project settings override is not seen; read the process args if it matters.
+pub async fn default_model(transcript: Option<&Path>) -> Option<String> {
+    let dir = transcript?.ancestors().nth(3)?;
+    let text = tokio::fs::read_to_string(dir.join("settings.json")).await.ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v["model"].as_str().map(str::to_string)
+}
+
+fn payload(surface_id: &str, session_id: Option<&str>, out: &ReadOut, default_model: Option<String>) -> Value {
     let (model, effort) = out.model.clone().unzip();
     json!({
         "surface_id": surface_id,
@@ -81,6 +92,7 @@ fn payload(surface_id: &str, session_id: Option<&str>, out: &ReadOut) -> Value {
         // Null when this read holds no assistant message: the phone keeps what it has.
         "model": model,
         "effort": effort.flatten(),
+        "default_model": default_model,
         "items": out.items,
         "cursor": session_id.map(|s| format!("{s}:{}:{}", out.file_id, out.offset)),
         "reset": out.reset,
@@ -131,7 +143,7 @@ pub async fn history(
             reset: true,
             ..Default::default()
         };
-        return Ok((payload(surface_id, None, &out), watch));
+        return Ok((payload(surface_id, None, &out, None), watch));
     };
     // The cursor only counts for the session it was issued for.
     let after_cursor = after.and_then(|a| {
@@ -145,10 +157,11 @@ pub async fn history(
     });
     let path = PathBuf::from(&session.transcript_path);
     let out = read_blocking(path.clone(), after_cursor).await?;
+    let dm = default_model(Some(&path)).await;
     watch.session_id = Some(session.session_id.clone());
     watch.transcript_path = Some(path);
     watch.cursor = cursor_of(&out);
-    Ok((payload(surface_id, Some(&session.session_id), &out), watch))
+    Ok((payload(surface_id, Some(&session.session_id), &out, dm), watch))
 }
 
 /// Checks one watching connection for new transcript content and pushes it.
@@ -219,10 +232,12 @@ async fn poll_client(
     next.cursor = cursor_of(&out);
     let session_id = next.session_id.clone();
     let surface_id = next.surface_id.clone();
+    let next_path = next.transcript_path.clone();
     let push = changed || out.reset || !out.items.is_empty();
     // A newer chat.history replaced the watch while we were reading: drop the result.
     if client.update_chat_watch(generation, next) && push {
-        let data = payload(&surface_id, session_id.as_deref(), &out);
+        let dm = default_model(next_path.as_deref()).await;
+        let data = payload(&surface_id, session_id.as_deref(), &out, dm);
         let _ = client
             .enqueue_control(json!({"event": "chat.update", "data": data}), false)
             .await;
@@ -253,6 +268,20 @@ impl ChatPoller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn default_model_comes_from_the_owning_config_dir() {
+        let dir = std::env::temp_dir().join(format!("cmux-pocket-dm-{}", std::process::id()));
+        let t = dir.join("projects/-p/s.jsonl");
+        std::fs::create_dir_all(t.parent().unwrap()).unwrap();
+        assert_eq!(default_model(Some(&t)).await, None);
+        std::fs::write(dir.join("settings.json"), r#"{"model":"opus[1m]","x":1}"#).unwrap();
+        assert_eq!(default_model(Some(&t)).await.as_deref(), Some("opus[1m]"));
+        std::fs::write(dir.join("settings.json"), "{bad").unwrap();
+        assert_eq!(default_model(Some(&t)).await, None);
+        assert_eq!(default_model(None).await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn capped_read_keeps_going_until_eof() {

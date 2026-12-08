@@ -20,14 +20,20 @@ const SCREEN_LINES: usize = 120;
 const READ_INTERVAL: Duration = Duration::from_millis(150);
 /// Typing a command must show up in the input box within this.
 const ECHO_WAIT: Duration = Duration::from_secs(3);
+/// The phone waits this + 15 s (ChatController): 45 s for `chat.model.set`.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The phone waits this + 15 s (ChatController): 25 s for `chat.mcp.list`.
 const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A reconnect waits for the server's handshake (remote servers can be slow).
+/// The phone waits this + 15 s (ChatController): 55 s for `chat.mcp.reconnect`.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(40);
 /// Escs (each waited out) before giving up on getting the input box back.
 const RESTORE_TRIES: usize = 4;
 /// Reads after one Esc: a second Esc at the prompt would open Claude's rewind menu.
 const READS_PER_ESC: usize = 10;
+/// Worst case of [Op::restore] after a timeout (the reads' own latency is the slack to the +15 s).
+const RESTORE_WORST: Duration = Duration::from_millis((RESTORE_TRIES * READS_PER_ESC) as u64 * READ_INTERVAL.as_millis() as u64);
+const _: () = assert!(RESTORE_WORST.as_secs() <= 8);
 const ESC: &str = "\x1b";
 const ENTER: &str = "\r";
 const CTRL_C: &str = "\x03";
@@ -145,6 +151,13 @@ pub fn is_switch_confirm(screen: &str) -> bool {
         && tail.iter().any(|l| l.starts_with("❯ 1. Yes, switch to"))
 }
 
+const UNEXPECTED_MENU: &str = "出現預期外的選單，請到 Mac 上確認";
+
+/// A dialog waiting on the user (permission, question…): not ours, so never closed with Esc.
+fn foreign_dialog(screen: &str) -> bool {
+    parse_menu(screen).prompt.is_some() && !is_switch_confirm(screen) && parse_mcp_list(screen).is_none()
+}
+
 /// One keystroke-driving operation on a claimed surface.
 struct Op<'a> {
     term: &'a dyn Term,
@@ -217,19 +230,20 @@ impl<'a> Op<'a> {
                 }
                 continue;
             }
-            // Any other dialog is not ours to answer: back out of it.
+            // Any other dialog is not ours to answer; [Op::restore] decides what may be closed.
             if parse_menu(&screen).prompt.is_some() || is_switch_confirm(&screen) {
-                self.key(ESC).await?;
-                return Err(refused("出現預期外的選單，已按 Esc 退出，請到 Mac 上確認"));
+                return Err(refused(UNEXPECTED_MENU));
             }
         }
     }
 
     /// Hands the terminal back at the input box: clears our unentered command (only when the box
-    /// holds exactly it, never text typed on the Mac meanwhile) and backs out of menus one Esc at a time.
-    async fn restore(&self) -> bool {
+    /// holds exactly it, never text typed on the Mac meanwhile) and backs out of our own menus one Esc
+    /// at a time. A foreign dialog is left alone (Esc would deny the user's permission prompt).
+    async fn restore(&self) -> Result<(), &'static str> {
+        const NOT_BACK: &str = "終端沒有回到輸入狀態，請到 Mac 上確認";
         if !self.touched.load(Ordering::SeqCst) {
-            return true;
+            return Ok(());
         }
         let mut typed = self.typed.lock().take();
         for _ in 0..RESTORE_TRIES {
@@ -244,7 +258,10 @@ impl<'a> Op<'a> {
                     sleep(READ_INTERVAL).await;
                     continue;
                 }
-                return true;
+                return Ok(());
+            }
+            if foreign_dialog(&screen) {
+                return Err(UNEXPECTED_MENU);
             }
             let _ = self.key(ESC).await;
             for _ in 0..READS_PER_ESC {
@@ -254,16 +271,20 @@ impl<'a> Op<'a> {
                 }
             }
         }
-        self.read().await.is_ok_and(|s| parse_mode(&s).is_some())
+        match self.read().await {
+            Ok(s) if parse_mode(&s).is_some() => Ok(()),
+            Ok(s) if foreign_dialog(&s) => Err(UNEXPECTED_MENU),
+            _ => Err(NOT_BACK),
+        }
     }
 
     /// Ends the operation: a timeout becomes an error and the terminal is always put back.
     async fn finish<V>(&self, r: Result<Result<V, SlashError>, Elapsed>) -> Result<V, SlashError> {
         let r = r.unwrap_or_else(|_| Err(refused("等太久沒有結果，請到 Mac 上確認")));
         let back = self.restore().await;
-        match r {
-            Ok(_) if !back => Err(refused("終端沒有回到輸入狀態，請到 Mac 上確認")),
-            r => r,
+        match (r, back) {
+            (Ok(_), Err(why)) => Err(refused(why)),
+            (r, _) => r,
         }
     }
 }
@@ -385,9 +406,8 @@ pub async fn mcp_list(term: &dyn Term) -> Result<Value, SlashError> {
                     return Ok(list);
                 }
             }
-            if parse_menu(&screen).prompt.is_some() {
-                op.key(ESC).await?;
-                return Err(refused("出現預期外的選單，已按 Esc 退出，請到 Mac 上確認"));
+            if foreign_dialog(&screen) {
+                return Err(refused(UNEXPECTED_MENU));
             }
         }
     })
@@ -690,7 +710,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_unexpected_menu_is_escaped_once() {
+    async fn an_unexpected_menu_is_left_alone() {
         let t = Fake::new("slash-unexpected", Sim::default(), |s, k| {
             if k == ENTER && s.draft == "/model sonnet" {
                 s.draft.clear();
@@ -703,8 +723,23 @@ mod tests {
             Err(SlashError::Refused(m)) => assert!(m.contains("預期外的選單"), "{m}"),
             other => panic!("{other:?}"),
         }
-        assert_eq!(t.sent(), ["/model sonnet", ENTER, ESC]);
-        assert!(t.at_box());
+        assert_eq!(t.sent(), ["/model sonnet", ENTER]);
+        assert!(!t.at_box());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restore_never_escapes_a_permission_dialog_after_a_timeout() {
+        let t = Fake::new("slash-timeout-perm", Sim::default(), |s, k| {
+            if k == ENTER && s.draft == "/effort low" {
+                s.draft.clear();
+                s.menu = Some(PERMISSION.into());
+                return true;
+            }
+            false
+        });
+        assert!(matches!(set_model(&t, None, Some("low")).await, Err(SlashError::Refused(_))));
+        assert!(!t.sent().iter().any(|k| k == ESC || k == CTRL_C), "{:?}", t.sent());
+        assert!(!t.at_box());
     }
 
     #[tokio::test(start_paused = true)]

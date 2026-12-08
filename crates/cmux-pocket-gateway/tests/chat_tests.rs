@@ -118,6 +118,7 @@ async fn history_then_live_update_when_the_file_grows() {
     let r = &res["result"];
     assert_eq!(r["session_id"], "sess-1");
     assert_eq!(r["reset"], true);
+    assert!(r.get("default_model").is_some_and(Value::is_null));
     assert_eq!(r["items"].as_array().unwrap().len(), 1);
     let cursor = r["cursor"].as_str().unwrap().to_string();
     assert!(cursor.starts_with("sess-1:"));

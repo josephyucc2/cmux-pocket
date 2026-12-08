@@ -620,6 +620,45 @@ class ChatControllerTest {
         assertEquals(Triple("claude-haiku-5-5", false, 1), f.controller.state.value.run { Triple(model, modelBusy, modelApplied) })
     }
 
+    @Test fun mcpReconnectOnOneSurfaceDoesNotBlockAnother() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["mobile.terminal.input"] = { ok }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        val gate = CompletableDeferred<Unit>()
+        f.handlers["chat.mcp.reconnect"] = { gate.await(); buildJsonObject { put("message", "done") } }
+        f.handlers["chat.mcp.list"] = { buildJsonObject { put("servers", JsonArray(emptyList())) } }
+        f.controller.reconnectMcp(listOf("x"))
+        settle()
+        f.controller.bind("b", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.stop()
+        f.controller.setDraft("hi")
+        f.controller.send()
+        settle()
+        assertTrue(f.calls.any { it.method == "mobile.terminal.input" && it.params["surface_id"]!!.jsonPrimitive.content == "b" })
+        assertFalse(gate.isCompleted)
+        gate.complete(Unit)
+        settle()
+    }
+
+    @Test fun repeatedStopWhileLockedSendsOneEsc() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["mobile.terminal.input"] = { ok }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        val gate = CompletableDeferred<Unit>()
+        f.handlers["chat.mcp.reconnect"] = { gate.await(); buildJsonObject { put("message", "done") } }
+        f.handlers["chat.mcp.list"] = { buildJsonObject { put("servers", JsonArray(emptyList())) } }
+        f.controller.reconnectMcp(listOf("x"))
+        settle()
+        repeat(4) { f.controller.stop() }
+        settle()
+        gate.complete(Unit)
+        settle()
+        assertEquals(1, f.inputs().count { it == "\u001b" })
+    }
+
     @Test fun unreadablePermissionModeShowsAsUnknown() = runTest {
         val f = Fixture(this); f.standard()
         var reply: suspend (JsonObject) -> JsonElement = { buildJsonObject { put("mode", "plan") } }
