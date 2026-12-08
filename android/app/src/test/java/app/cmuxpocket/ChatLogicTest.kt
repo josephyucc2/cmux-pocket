@@ -179,6 +179,13 @@ class ChatLogicTest {
         assertEquals(120, markdownPreview("# T\n" + "x".repeat(300)).second.length)
     }
 
+    @Test fun truncatedToolTextIsCountedInCodePoints() {
+        assertEquals(true, toolTextTruncated("x".repeat(4_000)))
+        assertEquals(true, toolTextTruncated("😀".repeat(200)))
+        assertEquals(false, toolTextTruncated("ls -l"))
+        assertEquals(false, toolTextTruncated("x".repeat(201)))
+    }
+
     @Test fun toolLabels() {
         fun t(name: String, st: ChatToolState) = ChatTool("i", name, "s", "", st)
         assertEquals("讀取檔案：s", toolLabel(t("Read", ChatToolState.DONE)))

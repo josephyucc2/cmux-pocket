@@ -212,6 +212,12 @@ fun markdownPreview(text: String): Pair<String?, String> {
     return title to para.joinToString(" ").take(120)
 }
 
+/**
+ * Whether the Gateway probably cut this tool input / result (DETAIL_LIMIT, OLD_DETAIL_LIMIT in transcript.rs).
+ * shortcut: guessed from the length, replace when the Gateway sends a truncated flag.
+ */
+fun toolTextTruncated(text: String): Boolean = text.codePointCount(0, text.length).let { it == 4_000 || it == 200 }
+
 fun toolLabel(tool: ChatTool): String {
     val prefix = when (tool.name.lowercase()) {
         "read" -> "讀取檔案："

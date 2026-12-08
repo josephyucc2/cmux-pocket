@@ -1,5 +1,6 @@
 package app.cmuxpocket.chat.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -7,14 +8,21 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -25,13 +33,16 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.cmuxpocket.R
 import app.cmuxpocket.chat.detectFilePaths
 import app.cmuxpocket.chat.isImagePath
 import app.cmuxpocket.chat.isMarkdownPath
+import kotlinx.coroutines.delay
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableBody
 import org.commonmark.ext.gfm.tables.TableCell
@@ -61,6 +72,10 @@ import org.commonmark.node.Text as TextNode
 
 internal const val TAG_URL = "URL"
 internal const val TAG_PATH = "PATH"
+internal const val TAG_CODE = "CODE"
+
+/** Replaces "copy the whole block" on long press, e.g. with a menu for the whole message. */
+internal val LocalMdLongPress = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 internal val mdParser: Parser = Parser.builder().extensions(listOf(TablesExtension.create())).build()
 
@@ -71,7 +86,7 @@ private val linkSpan = SpanStyle(color = ChatColors.clayText, textDecoration = T
 
 /**
  * Inline children of [parent] (paragraph, heading, table cell ...) as styled text. Links carry a
- * [TAG_URL] annotation; code spans that look like image / markdown paths carry [TAG_PATH].
+ * [TAG_URL] annotation, code spans [TAG_CODE], and those that look like image / markdown paths also [TAG_PATH].
  */
 internal fun inlineText(parent: Node): AnnotatedString = buildAnnotatedString { appendInline(parent) }
 
@@ -87,7 +102,9 @@ private fun AnnotatedString.Builder.appendInline(parent: Node) {
             is Code -> {
                 val isPath = isImagePath(n.literal) || isMarkdownPath(n.literal)
                 if (isPath) pushStringAnnotation(TAG_PATH, n.literal)
+                pushStringAnnotation(TAG_CODE, n.literal)
                 withStyle(codeSpan) { append(n.literal) }
+                pop()
                 if (isPath) pop()
             }
             is Link -> {
@@ -111,25 +128,34 @@ internal fun plainPathAt(text: String, offset: Int): String? =
             .takeWhile { it >= 0 }.any { offset in it..it + path.length }
     }
 
-/** Text with tappable links and long-press copy (path under the finger, else the whole block). */
+/** The [tag] annotation whose glyphs are under [pos]; blank space beside the text does not count. */
+private fun TextLayoutResult.annotationAt(text: AnnotatedString, tag: String, pos: Offset): String? =
+    text.getStringAnnotations(tag, 0, text.length)
+        .firstOrNull { a -> (a.start until a.end).any { getBoundingBox(it).contains(pos) } }?.item
+
+/** Text with tappable links and code spans; long press copies the path under the finger, else [LocalMdLongPress] / the whole block. */
 @Composable
 private fun MdText(text: AnnotatedString, modifier: Modifier = Modifier, style: TextStyle = body) {
     val context = LocalContext.current
+    val onLongPress = LocalMdLongPress.current
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = text,
         style = style,
         onTextLayout = { layout = it },
-        modifier = modifier.pointerInput(text) {
+        modifier = modifier.pointerInput(text, onLongPress) {
             detectTapGestures(
                 onTap = { pos ->
-                    val o = layout?.getOffsetForPosition(pos) ?: return@detectTapGestures
-                    text.getStringAnnotations(TAG_URL, o, o).firstOrNull()?.let { openWebLink(context, it.item) }
+                    val l = layout ?: return@detectTapGestures
+                    val url = l.annotationAt(text, TAG_URL, pos)
+                    if (url != null) openWebLink(context, url)
+                    else l.annotationAt(text, TAG_CODE, pos)?.let { copyText(context, it) }
                 },
                 onLongPress = { pos ->
                     val o = layout?.getOffsetForPosition(pos)
                     val path = o?.let { text.getStringAnnotations(TAG_PATH, it, it).firstOrNull()?.item }
-                    copyText(context, path ?: o?.let { plainPathAt(text.text, it) } ?: text.text)
+                        ?: o?.let { plainPathAt(text.text, it) }
+                    if (path == null && onLongPress != null) onLongPress() else copyText(context, path ?: text.text)
                 },
             )
         },
@@ -172,8 +198,8 @@ private fun Block(node: Node) {
             Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Blocks(node) }
         }
         is ThematicBreak -> Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.line))
-        is FencedCodeBlock -> CodeBlock(node.literal)
-        is IndentedCodeBlock -> CodeBlock(node.literal)
+        is FencedCodeBlock -> CodeBlock(node.literal, node.info.orEmpty().trim().substringBefore(' '))
+        is IndentedCodeBlock -> CodeBlock(node.literal, "")
         is TableBlock -> MdTable(node)
         is HtmlBlock -> MdText(AnnotatedString(node.literal.trimEnd()))
         else -> Unit
@@ -200,26 +226,61 @@ private fun MdList(list: Node) {
     }
 }
 
+/** Copies [text]; the icon is a check mark for a moment afterwards. */
 @Composable
-private fun CodeBlock(code: String) {
-    val text = code.trimEnd('\n')
+internal fun CopyIconButton(text: String, modifier: Modifier = Modifier, @StringRes toast: Int = R.string.chat_copied) {
     val context = LocalContext.current
-    Box(
-        Modifier.fillMaxWidth()
-            .clip8()
-            .background(ChatColors.well)
-            .border(1.dp, ChatColors.line, RoundedCornerShape(8.dp))
-            .pointerInput(text) { detectTapGestures(onLongPress = { copyText(context, text) }) }
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(text, softWrap = false, style = TextStyle(
-            color = ChatColors.ink, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp,
-        ))
+    var copies by remember(text) { mutableIntStateOf(0) }
+    LaunchedEffect(text, copies) {
+        if (copies > 0) {
+            delay(1_500)
+            copies = 0
+        }
+    }
+    val copied = copies > 0
+    IconButton(onClick = { copyText(context, text, toast); copies++ }, modifier.size(48.dp)) {
+        Icon(
+            if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+            stringResource(if (copied) R.string.chat_copied else R.string.chat_copy),
+            tint = if (copied) ChatColors.ok else ChatColors.muted, modifier = Modifier.size(16.dp),
+        )
     }
 }
 
-private fun Modifier.clip8() = this.then(Modifier.clip(RoundedCornerShape(8.dp)))
+/** Dark well with a header: [label] on the left, a button copying [copy] on the right. */
+@Composable
+internal fun CopyWell(
+    label: String,
+    copy: String,
+    modifier: Modifier = Modifier,
+    @StringRes toast: Int = R.string.chat_copied,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Box(modifier.fillMaxWidth().clip(shape).background(ChatColors.well).border(1.dp, ChatColors.line, shape)) {
+        Column {
+            // Shorter than the 48dp button: only the button's empty edge overlaps the content.
+            Box(Modifier.height(40.dp).padding(start = 12.dp, top = 8.dp, end = 48.dp), Alignment.CenterStart) {
+                Text(label, color = ChatColors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            content()
+        }
+        CopyIconButton(copy, Modifier.align(Alignment.TopEnd), toast)
+    }
+}
+
+@Composable
+private fun CodeBlock(code: String, language: String) {
+    val text = code.trimEnd('\n')
+    val context = LocalContext.current
+    CopyWell(language, text, Modifier.pointerInput(text) { detectTapGestures(onLongPress = { copyText(context, text) }) }) {
+        Text(
+            text, softWrap = false,
+            style = TextStyle(color = ChatColors.ink, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+        )
+    }
+}
 
 private fun TableCell.Alignment?.toTextAlign() = when (this) {
     TableCell.Alignment.CENTER -> TextAlign.Center

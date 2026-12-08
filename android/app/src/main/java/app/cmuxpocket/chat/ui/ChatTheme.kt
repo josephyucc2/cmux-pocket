@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import app.cmuxpocket.R
 
@@ -28,10 +29,10 @@ object ChatColors {
     val waitInk = Color(0xFFFBE3C0)
 }
 
-internal fun copyText(context: Context, text: String) {
+internal fun copyText(context: Context, text: String, @StringRes toast: Int = R.string.chat_copied) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("chat", text))
-    Toast.makeText(context, R.string.chat_copied, Toast.LENGTH_SHORT).show()
+    Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
 }
 
 /** Only http(s) links are opened; anything else (intent:, file:, ...) is ignored on purpose. */

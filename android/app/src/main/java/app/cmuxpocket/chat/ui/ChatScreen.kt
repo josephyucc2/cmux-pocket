@@ -10,6 +10,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,11 +22,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -32,10 +38,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -43,6 +53,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.sp
 import app.cmuxpocket.R
 import app.cmuxpocket.chat.ChatActions
@@ -53,6 +64,7 @@ import app.cmuxpocket.chat.ChatUiState
 import app.cmuxpocket.chat.PROMPT_BODY_LINES
 import app.cmuxpocket.chat.promptAnswerable
 import app.cmuxpocket.chat.toolLabel
+import app.cmuxpocket.chat.toolTextTruncated
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import kotlinx.coroutines.flow.filter
 
@@ -200,7 +212,7 @@ private fun MessageList(
                     ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
                 }
                 is ChatRow.Assistant -> {
-                    MarkdownText(row.markdown, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    AssistantText(row, expanded)
                     ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
                 }
                 is ChatRow.Thinking -> ThinkingLine(row, expanded)
@@ -209,6 +221,48 @@ private fun MessageList(
                     ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
                 }
             } }
+        }
+    }
+}
+
+/** A Claude reply; long press opens the copy menu. */
+@Composable
+private fun AssistantText(row: ChatRow.Assistant, expanded: SnapshotStateMap<String, Boolean>) {
+    val selectKey = "select:${row.key}"
+    if (expanded[selectKey] == true) {
+        // Raw markdown in one Text: a selection across several Texts is copied without line breaks.
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(8.dp)).background(ChatColors.well).padding(horizontal = 8.dp)) {
+            SelectionContainer(Modifier.padding(top = 8.dp)) { Text(row.markdown, color = ChatColors.ink, fontSize = 15.sp, lineHeight = 23.sp) }
+            ExpandLink(stringResource(R.string.chat_select_done)) { expanded.remove(selectKey) }
+        }
+        return
+    }
+    val context = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    var press by remember { mutableStateOf(Offset.Zero) }
+    val openMenu = remember { { menu = true } }
+    val menuLabel = stringResource(R.string.chat_message_actions)
+    Box(
+        Modifier.fillMaxWidth()
+            .semantics { onLongClick(menuLabel) { openMenu(); true } }
+            // Only notes where the finger is, so the menu opens there; the texts inside handle the gesture.
+            .pointerInput(Unit) { awaitEachGesture { press = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position } }
+            .pointerInput(Unit) { detectTapGestures(onLongPress = { openMenu() }) },
+    ) {
+        CompositionLocalProvider(LocalMdLongPress provides openMenu) {
+            MarkdownText(row.markdown, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        }
+        Box(Modifier.offset { press.round() }) {
+            DropdownMenu(menu, { menu = false }, Modifier.background(ChatColors.bubble)) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_copy_all), color = ChatColors.ink, fontSize = 15.sp) },
+                    onClick = { menu = false; copyText(context, row.markdown) },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_select_text), color = ChatColors.ink, fontSize = 15.sp) },
+                    onClick = { menu = false; expanded[selectKey] = true },
+                )
+            }
         }
     }
 }
@@ -330,6 +384,9 @@ private fun ExpandLink(text: String, onClick: () -> Unit) {
     }
 }
 
+private fun copiedToast(toolText: String) =
+    if (toolTextTruncated(toolText)) R.string.chat_copied_truncated else R.string.chat_copied
+
 @Composable
 private fun ToolDetail(tool: ChatTool, expanded: SnapshotStateMap<String, Boolean>) {
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
@@ -338,8 +395,9 @@ private fun ToolDetail(tool: ChatTool, expanded: SnapshotStateMap<String, Boolea
             val allKey = "toolin:${tool.id}"
             val all = expanded[allKey] == true
             val shown = if (all) lines else lines.take(INPUT_PREVIEW_LINES)
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ChatColors.well).padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
+            // For Bash the Gateway sends only the command as input, without the description.
+            CopyWell(tool.name, tool.input.trimEnd('\n'), toast = copiedToast(tool.input)) {
+                Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
                     shown.forEachIndexed { i, line ->
                         Row {
                             Text("${i + 1}", style = mono13, color = ChatColors.muted, modifier = Modifier.widthIn(min = 22.dp).padding(end = 12.dp))
@@ -347,7 +405,7 @@ private fun ToolDetail(tool: ChatTool, expanded: SnapshotStateMap<String, Boolea
                         }
                     }
                 }
-                if (lines.size > INPUT_PREVIEW_LINES) {
+                if (lines.size > INPUT_PREVIEW_LINES) Box(Modifier.padding(horizontal = 12.dp)) {
                     ExpandLink(
                         if (all) stringResource(R.string.chat_input_less) else stringResource(R.string.chat_input_more, lines.size - INPUT_PREVIEW_LINES),
                     ) { expanded[allKey] = !all }
@@ -361,9 +419,10 @@ private fun ToolDetail(tool: ChatTool, expanded: SnapshotStateMap<String, Boolea
             val total = maxOf(tool.resultLines, resultLines.size)
             val outKey = "toolout:${tool.id}"
             val full = expanded[outKey] == true
-            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.chat_result), color = ChatColors.muted, fontSize = 14.sp)
                 Text(first, color = ChatColors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (result.isNotBlank()) CopyIconButton(result.trimEnd('\n'), toast = copiedToast(result))
             }
             if (total > 1) {
                 ExpandLink(

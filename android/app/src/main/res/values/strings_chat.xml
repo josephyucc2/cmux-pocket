@@ -12,7 +12,13 @@
     <string name="chat_status_disconnected">連線中斷</string>
     <string name="chat_no_session">這個分頁沒有 Claude 對話</string>
     <string name="chat_go_terminal">到終端 →</string>
+    <string name="chat_copy">複製</string>
     <string name="chat_copied">已複製</string>
+    <string name="chat_copied_truncated">已複製，但內容過長被截斷，不完整</string>
+    <string name="chat_copy_all">複製全文</string>
+    <string name="chat_select_text">選取文字</string>
+    <string name="chat_select_done">完成</string>
+    <string name="chat_message_actions">複製選項</string>
     <string name="chat_pending">排隊中</string>
     <string name="chat_thinking_seconds">思考 %1$d 秒</string>
     <string name="chat_thinking">思考</string>

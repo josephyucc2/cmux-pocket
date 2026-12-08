@@ -2,6 +2,7 @@ package app.cmuxpocket
 
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import app.cmuxpocket.chat.ui.TAG_CODE
 import app.cmuxpocket.chat.ui.TAG_PATH
 import app.cmuxpocket.chat.ui.TAG_URL
 import app.cmuxpocket.chat.ui.cellUnits
@@ -44,6 +45,14 @@ class ChatMarkdownTest {
         val t = inlineText(firstBlock("see `shot.png` and `x`"))
         val paths = t.getStringAnnotations(TAG_PATH, 0, t.length)
         assertEquals(listOf("shot.png"), paths.map { it.item })
+    }
+
+    @Test fun codeAnnotationCoversOnlyTheCode() {
+        val t = inlineText(firstBlock("run `ls -l` or **`a.md`** now"))
+        val codes = t.getStringAnnotations(TAG_CODE, 0, t.length)
+        assertEquals(listOf("ls -l", "a.md"), codes.map { it.item })
+        assertEquals(codes.map { it.item }, codes.map { t.text.substring(it.start, it.end) })
+        assertEquals("a.md", t.getStringAnnotations(TAG_PATH, 0, t.length).single().item)
     }
 
     @Test fun linkKeepsUrlAndLabel() {
