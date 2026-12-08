@@ -50,7 +50,10 @@ class CmuxWebSocketClient(
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
+    @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
+    private var lastInboundNanos = System.nanoTime()
     private val pendingRequests = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
 
     private val _statusFlow = MutableStateFlow<ConnectionStatus>(ConnectionStatus.DISCONNECTED)
@@ -102,6 +105,9 @@ class CmuxWebSocketClient(
 
     private fun newViewportClientId(): String = "android-viewport-${UUID.randomUUID()}"
 
+    // Locked with the socket callbacks: an instant failure must not arrive before [webSocket] is
+    // assigned, or it is taken for a stale socket's and the attempt hangs until the timeout.
+    @Synchronized
     fun connect(url: String, token: String) {
         viewportClientId = newViewportClientId()
         // Validate before publishing CONNECTING so rejected URLs remain disconnected.
@@ -160,6 +166,7 @@ class CmuxWebSocketClient(
         pendingRequests.clear()
     }
 
+    @Synchronized
     override fun onOpen(webSocket: WebSocket, response: Response) {
         if (this.webSocket !== webSocket) return
         Log.i(tag, "onOpen: WebSocket connection open. Sending auth frame...")
@@ -176,6 +183,7 @@ class CmuxWebSocketClient(
     override fun onMessage(webSocket: WebSocket, text: String) {
         if (this.webSocket !== webSocket) return
         val receivedNanos = System.nanoTime()
+        lastInboundNanos = receivedNanos
         runBlocking {
             inboundChannel.send(InboundMessage(webSocket, text, receivedNanos))
         }
@@ -185,6 +193,7 @@ class CmuxWebSocketClient(
     override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
         if (this.webSocket !== webSocket) return
         val receivedNanos = System.nanoTime()
+        lastInboundNanos = receivedNanos
         val text = try {
             inflateZlibUtf8(bytes.toByteArray())
         } catch (e: Exception) {
@@ -278,6 +287,7 @@ class CmuxWebSocketClient(
         }
     }
 
+    @Synchronized
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         if (this.webSocket !== webSocket) return
         Log.e(tag, "onFailure: WebSocket error", t)
@@ -300,6 +310,7 @@ class CmuxWebSocketClient(
         webSocket.close(code, reason)
     }
 
+    @Synchronized
     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
         if (this.webSocket !== webSocket) return
         Log.i(tag, "onClosed: code=$code, reason=$reason")
@@ -341,6 +352,22 @@ class CmuxWebSocketClient(
                 ?: throw java.io.IOException("Gateway request timed out")
         } finally {
             pendingRequests.remove(reqId)
+        }
+    }
+
+    /**
+     * True when the Gateway sends anything within the timeout. `diagnostics.stats` does not touch cmux,
+     * so a slow cmux does not look like a dead socket; an RPC error from an older Gateway counts too.
+     */
+    suspend fun isAlive(): Boolean {
+        val start = System.nanoTime()
+        try {
+            callRpc("diagnostics.stats")
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return lastInboundNanos - start > 0
         }
     }
 

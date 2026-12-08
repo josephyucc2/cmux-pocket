@@ -1,6 +1,7 @@
 package app.cmuxpocket
 
 import app.cmuxpocket.ui.ReconnectPolicy
+import app.cmuxpocket.ui.secondsUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -25,7 +26,13 @@ class ReconnectPolicyTest {
     }
 
     @Test
-    fun limitsAutomaticAttempts() {
-        assertEquals(6, ReconnectPolicy.maxAttempts)
+    fun rejectedTokenRetriesAtTheSlowestStep() {
+        assertEquals(30_000L, ReconnectPolicy.delayMillis(ReconnectPolicy.slowestAttempt))
+    }
+
+    @Test
+    fun countdownRoundsUpAndStopsAtZero() {
+        assertEquals(2L, secondsUntil(1_500_000_000, 0))
+        assertEquals(0L, secondsUntil(0, 5_000_000_000))
     }
 }

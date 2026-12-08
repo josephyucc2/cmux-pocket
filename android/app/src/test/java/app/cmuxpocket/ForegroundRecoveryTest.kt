@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class ForegroundRecoveryTest {
     private lateinit var server: MockWebServer
     private val connections = AtomicInteger()
+    private val live = AtomicInteger()
 
     @Before
     fun setUp() {
@@ -65,11 +66,13 @@ class ForegroundRecoveryTest {
         onOpenSocket: (WebSocket) -> Unit = {},
         onRpc: (method: String, params: kotlinx.serialization.json.JsonObject) -> Unit = { _, _ -> },
         capabilities: List<String> = emptyList(),
+        cmuxBusy: () -> Boolean = { false },
     ): MockResponse {
         var sawWorkspaceList = false
         return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                 connections.incrementAndGet()
+                live.incrementAndGet()
                 onOpenSocket(webSocket)
             }
 
@@ -84,6 +87,10 @@ class ForegroundRecoveryTest {
                 val params = request["params"]?.jsonObject ?: buildJsonObject { }
                 if (method != null) onRpc(method, params)
                 if (!answerRpc()) return
+                if (method == "mobile.workspace.list" && cmuxBusy()) {
+                    webSocket.send("""{"id":$id,"error":{"message":"cmux tree timed out after 3s"}}""")
+                    return
+                }
                 val result = when (method) {
                     "mobile.host.status" -> buildJsonObject {
                         put("mac_display_name", "cmux Host")
@@ -94,7 +101,7 @@ class ForegroundRecoveryTest {
                             "cmux_status",
                             buildJsonObject {
                                 put("installed", true)
-                                put("running", true)
+                                put("running", !cmuxBusy())
                                 put("can_wake", true)
                             }
                         )
@@ -117,6 +124,10 @@ class ForegroundRecoveryTest {
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(code, reason)
             }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { live.decrementAndGet() }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) { live.decrementAndGet() }
         })
     }
 
@@ -171,6 +182,113 @@ class ForegroundRecoveryTest {
         } finally {
             model.disconnect()
             model.viewModelScope.cancel()
+        }
+    }
+
+    private fun withModel(block: suspend (TerminalViewModel) -> Unit) = runBlocking {
+        server.start()
+        val model = TerminalViewModel()
+        try {
+            model.connectToServer()
+            block(model)
+        } finally {
+            model.disconnect()
+            model.viewModelScope.cancel()
+        }
+    }
+
+    private suspend fun TerminalViewModel.awaitReady(timeoutMs: Long = 8_000) =
+        withTimeout(timeoutMs) { syncPhase.first { it == app.cmuxpocket.ui.AppSyncPhase.READY } }
+
+    /** 2026-12-08 14:30 in the gateway log: auth succeeded, cmux timed out, the app never tried again. */
+    @Test
+    fun busyCmuxAfterAReconnectRecoversAndKeepsTheSession() {
+        var socket: WebSocket? = null
+        server.enqueue(gatewaySocket(onOpenSocket = { socket = it }))
+        server.enqueue(gatewaySocket(cmuxBusy = { true }))
+        server.enqueue(gatewaySocket())
+        withModel { model ->
+            model.awaitReady()
+            socket!!.close(1000, "gateway restarting")
+            withTimeout(8_000) { while (connections.get() < 2) delay(10) }
+            withTimeout(8_000) {
+                while (connections.get() < 3) { assertEquals("surf-1", model.selectedSurfaceId.value); delay(10) }
+            }
+            model.awaitReady()
+            assertNull(model.reconnect.value)
+        }
+    }
+
+    @Test
+    fun firstSyncAgainstABusyCmuxFillsInLater() {
+        var busy = true
+        server.enqueue(gatewaySocket(cmuxBusy = { busy }))
+        withModel { model ->
+            model.awaitReady()
+            assertTrue(model.workspaces.value.isEmpty())
+            busy = false
+            withTimeout(8_000) { model.workspaces.first { it.isNotEmpty() } }
+            withTimeout(8_000) { model.connectionReadiness.first { !it.cmuxStopped } }
+            assertEquals(1, connections.get())
+        }
+    }
+
+    @Test
+    fun networkChangeReplacesTheSocketAndLeavesOnlyOne() {
+        repeat(6) { server.enqueue(gatewaySocket()) }
+        withModel { model ->
+            model.awaitReady()
+            repeat(3) { model.onNetworkAction(app.cmuxpocket.ui.NetworkAction.RECONNECT) }
+            model.onAppForegrounded()
+            withTimeout(900) { model.connectionStatus.first { it == ConnectionStatus.CONNECTED } }
+            model.awaitReady()
+            delay(1_500) // longer than the first backoff step
+            assertEquals(1, live.get())
+        }
+    }
+
+    @Test
+    fun authenticationTimeoutIsRetried() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {}))
+        server.enqueue(gatewaySocket())
+        withModel { model ->
+            withTimeout(13_000) { model.connectionStatus.first { it == ConnectionStatus.ERROR } }
+            model.awaitReady()
+        }
+    }
+
+    /** Real gateway on 8097: set E2E_GATEWAY (binary) and E2E_DIR (c.toml, token, fake/ cmux). */
+    @Test
+    fun realGatewayRestartRecoversAndResumesTheChat() = runBlocking {
+        val bin = System.getenv("E2E_GATEWAY")
+        org.junit.Assume.assumeTrue(bin != null)
+        val dir = java.io.File(System.getenv("E2E_DIR"))
+        fun startGateway(): Process = ProcessBuilder(bin, "--config", "$dir/c.toml", "gateway", "run")
+            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(java.io.File(dir, "gw.log"))).start()
+        var gateway = startGateway()
+        val model = TerminalViewModel()
+        fun rows() = model.chat.state.value.rows.toString()
+        try {
+            model.connect("127.0.0.1", 8097, java.io.File(dir, "token").readText().trim())
+            model.awaitReady(20_000)
+            model.setChatMode(true)
+            withTimeout(10_000) { while ("BEFORE-OUTAGE" !in rows()) delay(50) }
+            gateway.destroyForcibly().waitFor()
+            java.io.File(dir, "fake/t.jsonl").appendText(
+                """{"type":"assistant","uuid":"o1","message":{"role":"assistant","content":[{"type":"text","text":"DURING-OUTAGE"}]}}""" + "\n"
+            )
+            delay(10_000)
+            gateway = startGateway()
+            val restarted = System.nanoTime()
+            model.awaitReady(30_000)
+            withTimeout(10_000) { while ("DURING-OUTAGE" !in rows()) delay(50) }
+            println("recovered ${(System.nanoTime() - restarted) / 1_000_000} ms after the gateway came back")
+            assertEquals(1, Regex("BEFORE-OUTAGE").findAll(rows()).count())
+            assertEquals(1, Regex("DURING-OUTAGE").findAll(rows()).count())
+        } finally {
+            model.disconnect()
+            model.viewModelScope.cancel()
+            gateway.destroyForcibly()
         }
     }
 
@@ -365,7 +483,7 @@ class ForegroundRecoveryTest {
                 onBootstrapComplete = { bootstrapped = true },
                 answerRpc = { !bootstrapped },
                 onRpc = { method, _ ->
-                    if (bootstrapped && method == "mobile.host.status") probeSeen.set(true)
+                    if (bootstrapped && method == "diagnostics.stats") probeSeen.set(true)
                 },
             )
         )

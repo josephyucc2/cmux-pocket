@@ -55,6 +55,30 @@ class ConnectionRecoveryTest {
     }
 
     @Test
+    fun keepsRetryingAnUnreachableGateway() {
+        // Eager like Dispatchers.Main.immediate, with virtual backoff delays.
+        val eager = kotlinx.coroutines.test.UnconfinedTestDispatcher()
+        Dispatchers.setMain(eager)
+        val closedPort = java.net.ServerSocket(0).use { it.localPort }
+        val viewModel = TerminalViewModel()
+        try {
+            viewModel.connect("127.0.0.1", closedPort, "test-token")
+            repeat(12) { n ->
+                val deadline = System.nanoTime() + 5_000_000_000
+                while (viewModel.reconnect.value?.retryAtNanos == null) {
+                    assertTrue("no retry scheduled after failure ${n + 1}", System.nanoTime() < deadline)
+                    Thread.sleep(5)
+                }
+                Thread.sleep(20) // let the OkHttp thread leave the status collector
+                eager.scheduler.advanceTimeBy(30_001)
+            }
+        } finally {
+            viewModel.disconnect()
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
     fun malformedUrlDoesNotLeaveManualConnectStuckConnecting() = runTest {
         val viewModel = TerminalViewModel()
         try {

@@ -28,6 +28,9 @@ class ConnectionKeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
+    /** Android 15 allows dataSync 6 h in the background and kills the app if it does not stop here. */
+    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun createChannel() {

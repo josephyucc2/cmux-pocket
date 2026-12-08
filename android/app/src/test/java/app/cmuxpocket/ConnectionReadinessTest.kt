@@ -53,7 +53,7 @@ class ConnectionReadinessTest {
     @Test
     fun unansweredWorkspaceRequestShowsFailureInsteadOfSpinningForever() = runBlocking {
         withGateway(ignoreWorkspaces = true) { model ->
-            val result = withTimeout(8_000) { model.connectionReadiness.first { it.problem != null } }
+            val result = withTimeout(13_000) { model.connectionReadiness.first { it.problem != null } }
             assertEquals(ConnectionStep.WORKSPACES, result.step)
             assertFalse(result.ready)
         }

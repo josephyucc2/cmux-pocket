@@ -166,6 +166,8 @@ class TerminalViewModel : ViewModel() {
     private var lastConnectionTarget: ConnectionTarget? = null
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
+    private val _reconnect = MutableStateFlow<ReconnectState?>(null)
+    val reconnect: StateFlow<ReconnectState?> = _reconnect.asStateFlow()
     private var foregroundProbeJob: Job? = null
     private var manualDisconnect = true
     private var connectionValidationError: String? = null
@@ -349,7 +351,6 @@ class TerminalViewModel : ViewModel() {
                         update.onConnected()
                         announcedFailureRes = null
                         clearConnectionFailureNotice()
-                        reconnectAttempt = 0
                         reconnectJob?.cancel()
                         reconnectJob = null
                         _syncPhase.value = AppSyncPhase.SYNCING
@@ -364,7 +365,6 @@ class TerminalViewModel : ViewModel() {
                         connectionGeneration++
                         val authFailed = wsClient.connectionFailure == ConnectionFailure.AUTHENTICATION
                         val authTimedOut = wsClient.connectionFailure == ConnectionFailure.AUTHENTICATION_TIMEOUT
-                        if (authFailed) manualDisconnect = true
                         _connectionReadiness.value = _connectionReadiness.value.copy(
                             step = if (authFailed || authTimedOut) ConnectionStep.AUTHENTICATION else ConnectionStep.NETWORK,
                             started = true,
@@ -392,7 +392,7 @@ class TerminalViewModel : ViewModel() {
                         if (authFailed || !reachedConnected) {
                             publishConnectionFailure(failureRes)
                         }
-                        scheduleReconnect()
+                        scheduleReconnect(authRejected = authFailed)
                     }
                     ConnectionStatus.DISCONNECTED -> {
                         currentBootstrapJob?.cancel()
@@ -472,6 +472,7 @@ class TerminalViewModel : ViewModel() {
         wakeTimeoutJob?.cancel()
         lastConnectionTarget = ConnectionTarget(host, port, token)
         reconnectAttempt = 0
+        _reconnect.value = null
         manualDisconnect = false
         connectTarget(lastConnectionTarget!!)
     }
@@ -493,6 +494,7 @@ class TerminalViewModel : ViewModel() {
             wsClient.connect(url, target.token)
         } catch (e: IllegalArgumentException) {
             manualDisconnect = true
+            _reconnect.value = null
             connectionValidationError = e.message ?: "Invalid connection endpoint"
             wsClient.disconnect()
             _syncPhase.value = AppSyncPhase.DISCONNECTED
@@ -502,38 +504,26 @@ class TerminalViewModel : ViewModel() {
         }
     }
 
-    private fun scheduleReconnect() {
+    /** Never gives up. Any later event finds the pending retry and leaves it alone. */
+    private fun scheduleReconnect(authRejected: Boolean = false) {
         val target = lastConnectionTarget ?: return
         if (manualDisconnect || reconnectJob?.isActive == true) return
-        if (reconnectAttempt >= ReconnectPolicy.maxAttempts) {
-            _statusMessage.value = "Reconnect paused; tap Reconnect to retry"
-            publishConnectionFailure(
-                _connectionReadiness.value.problemRes ?: R.string.conn_err_unreachable,
-            )
-            return
-        }
-
-        val attempt = reconnectAttempt++
-        val delayMs = ReconnectPolicy.delayMillis(attempt)
-        val generation = connectionGeneration
+        if (authRejected) reconnectAttempt = ReconnectPolicy.slowestAttempt
+        val delayMs = ReconnectPolicy.delayMillis(reconnectAttempt++)
+        _reconnect.value = ReconnectState(System.nanoTime() + delayMs * 1_000_000, authRejected)
         _statusMessage.value = "Disconnected. Retrying in ${delayMs / 1_000}s..."
         reconnectJob = viewModelScope.launch {
             delay(delayMs)
-            if (!manualDisconnect &&
-                lastConnectionTarget == target &&
-                connectionGeneration == generation
-            ) {
-                _statusMessage.value = "Retrying connection (${attempt + 1}/${ReconnectPolicy.maxAttempts})..."
-                connectTarget(target)
-            }
+            // Cleared first: a failure of the new attempt must be able to schedule the next one.
             reconnectJob = null
+            replaceSocket(target)
         }
     }
 
     /**
      * Called when the activity returns to the foreground. A backgrounded process can keep a dead
      * socket behind a stale CONNECTED status, and a retry scheduled while backgrounded can still
-     * be waiting for its backoff delay (or already be paused). Probe the live socket and recover
+     * be waiting for its backoff delay. Probe the live socket and recover
      * immediately instead of leaving the terminal on a stale screen.
      */
     fun onAppForegrounded() {
@@ -541,10 +531,26 @@ class TerminalViewModel : ViewModel() {
         val target = lastConnectionTarget ?: return
         if (manualDisconnect) return
         when (wsClient.statusFlow.value) {
-            ConnectionStatus.CONNECTED -> verifyConnectionAfterForeground(target)
-            ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> Unit
+            // A pending retry on a live socket means the sync after connecting failed.
+            ConnectionStatus.CONNECTED ->
+                if (reconnectJob?.isActive == true) reconnectNow(target) else verifyConnectionAfterForeground(target)
+            // The attempt ends by itself within 10 s; only make sure the next one follows quickly.
+            ConnectionStatus.CONNECTING, ConnectionStatus.AUTHENTICATING -> reconnectAttempt = 0
             else -> reconnectNow(target)
         }
+    }
+
+    fun onNetworkAction(action: NetworkAction) {
+        when (action) {
+            NetworkAction.NONE -> Unit
+            NetworkAction.PROBE -> onAppForegrounded()
+            NetworkAction.RECONNECT -> retryNow()
+        }
+    }
+
+    /** Drops whatever is there and connects immediately, with the backoff starting over. */
+    fun retryNow() {
+        lastConnectionTarget?.let { reconnectNow(it) }
     }
 
     /** Gateway `usage.accounts`; the gateway serialises runs and allows ~25 s each. */
@@ -559,34 +565,35 @@ class TerminalViewModel : ViewModel() {
         if (foregroundProbeJob?.isActive == true) return
         val generation = connectionGeneration
         foregroundProbeJob = viewModelScope.launch {
-            try {
-                wsClient.callRpc("mobile.host.status")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.i(tag, "Foreground liveness probe failed; reconnecting", e)
-                if (probeFailureShouldReconnect(
-                        probeGeneration = generation,
-                        currentGeneration = connectionGeneration,
-                        manualDisconnect = manualDisconnect,
-                        sameTarget = lastConnectionTarget == target,
-                        status = wsClient.statusFlow.value,
-                    )
-                ) {
-                    reconnectNow(target)
-                }
+            if (wsClient.isAlive()) return@launch
+            Log.i(tag, "Liveness probe failed; reconnecting")
+            if (probeFailureShouldReconnect(
+                    probeGeneration = generation,
+                    currentGeneration = connectionGeneration,
+                    manualDisconnect = manualDisconnect,
+                    sameTarget = lastConnectionTarget == target,
+                    status = wsClient.statusFlow.value,
+                )
+            ) {
+                reconnectNow(target)
             }
         }
     }
 
     /** Replaces a stale attempt with a fresh connection now, instead of waiting out a backoff. */
     private fun reconnectNow(target: ConnectionTarget) {
-        connectionGeneration++
-        abandonForegroundProbe()
+        if (manualDisconnect || lastConnectionTarget != target) return
         reconnectJob?.cancel()
         reconnectJob = null
         reconnectAttempt = 0
+        replaceSocket(target)
+    }
+
+    private fun replaceSocket(target: ConnectionTarget) {
         if (manualDisconnect || lastConnectionTarget != target) return
+        connectionGeneration++
+        abandonForegroundProbe()
+        _reconnect.value = ReconnectState(retryAtNanos = null)
         wsClient.discardSocket()
         connectTarget(target)
     }
@@ -687,6 +694,7 @@ class TerminalViewModel : ViewModel() {
         connectionValidationError = null
         lastConnectionTarget = null
         reconnectAttempt = 0
+        _reconnect.value = null
         reconnectJob?.cancel()
         reconnectJob = null
         wakeTimeoutJob?.cancel()
@@ -727,7 +735,8 @@ class TerminalViewModel : ViewModel() {
             var handshakeStatus: GatewayHostStatus? = null
             try {
                 val handshake = verifyGatewayConnection(
-                    callRpc = { method -> wsClient.callRpc(method) },
+                    // The Gateway runs up to two cmux commands per answer, 3 s each.
+                    callRpc = { method -> wsClient.callRpc(method, timeoutMillis = 10_000) },
                     subscribe = {
                         wsClient.subscribeEvents(listOf("terminal.render_grid", "mobile.sync.delta", "workspace.tree", "agent.session.completed"))
                     },
@@ -755,6 +764,8 @@ class TerminalViewModel : ViewModel() {
                         requestSingleFlightReplay(surfaceId)
                     }
                     _syncPhase.value = AppSyncPhase.READY
+                    reconnectAttempt = 0
+                    _reconnect.value = null
                     // Gateway state is per-connection (defaults visible/terminal): always re-send, after READY so
                     // a change made during sync (dropped by the READY-gated collector) is not lost.
                     currentVisibility()
@@ -774,7 +785,9 @@ class TerminalViewModel : ViewModel() {
                 if (generation == connectionGeneration) {
                     Log.e(tag, "Failed in bootstrap", e)
                     val host = handshakeStatus ?: _connectionReadiness.value.hostStatus
-                    if (host != null && host.cmuxInstalled && !host.cmuxRunning) {
+                    // A busy cmux also reports "not running": keep the open session and retry before believing it.
+                    val believeStopped = _workspaces.value.isEmpty() || reconnectAttempt >= 2
+                    if (host != null && host.cmuxInstalled && !host.cmuxRunning && believeStopped) {
                         // The Gateway is healthy; a stopped cmux app is a recoverable
                         // state with its own wake card, not a red connection failure.
                         updateWorkspaces(emptyList(), syncReconciledFocus = false)
@@ -788,6 +801,17 @@ class TerminalViewModel : ViewModel() {
                             terminalCount = 0,
                             hostStatus = host,
                         )
+                        reconnectAttempt = 0
+                        _reconnect.value = null
+                        // The Gateway only pushes a tree that changed, so a cmux that was merely busy is never announced.
+                        while (generation == connectionGeneration && _workspaces.value.isEmpty()) {
+                            delay(CMUX_STOPPED_POLL_MS)
+                            chatForeground.first { it }
+                            if (refreshWorkspacesInternal(generation) != null) {
+                                refreshHostStatus()
+                                break
+                            }
+                        }
                     } else {
                         _syncPhase.value = AppSyncPhase.DISCONNECTED
                         _statusMessage.value = "Bootstrap failed: ${e.message}"
@@ -803,6 +827,8 @@ class TerminalViewModel : ViewModel() {
                                 else -> R.string.conn_err_sync_failed
                             }
                         )
+                        // The socket is fine, so nothing else would ever try again.
+                        scheduleReconnect()
                     }
                 }
             }
@@ -1536,6 +1562,7 @@ class TerminalViewModel : ViewModel() {
     }
 
     private companion object {
+        const val CMUX_STOPPED_POLL_MS = 5_000L
         const val PHONE_WIDTH_DEBOUNCE_MS = 300L
         const val PHONE_WIDTH_CONFIRM_GRACE_MS = 1_200L
         const val MAC_BASIS_INVALIDATE_NANOS = 700_000_000L

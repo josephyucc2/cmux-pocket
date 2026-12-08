@@ -317,12 +317,22 @@ impl CmuxGateway {
 
         // Spawn writer task
         let session_writer = session.clone();
-        let writer_handle = tokio::spawn(async move {
+        let mut writer_handle = tokio::spawn(async move {
             session_writer.run_writer(&mut ws_sink, control_rx).await;
         });
 
         // Reader loop
-        while let Some(msg_res) = ws_stream.next().await {
+        let mut writer_done = false;
+        loop {
+            // Without a writer no request can be answered: drop the socket so the phone reconnects.
+            let next = tokio::select! {
+                next = ws_stream.next() => next,
+                _ = &mut writer_handle => {
+                    writer_done = true;
+                    break;
+                }
+            };
+            let Some(msg_res) = next else { break };
             let msg = match msg_res {
                 Ok(m) => m,
                 Err(e) => {
@@ -456,7 +466,9 @@ impl CmuxGateway {
         // this call cannot strand state even if one host clear is slow.
         session.close();
         self.viewport_leases.release_session(&session_id).await;
-        let _ = timeout(Duration::from_secs(2), writer_handle).await;
+        if !writer_done {
+            let _ = timeout(Duration::from_secs(2), writer_handle).await;
+        }
 
         let mut guard = self.clients.lock();
         guard.retain(|c| c.session_id != session_id);
