@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
@@ -89,6 +90,7 @@ private fun ChatTopBar(
     connected: Boolean,
     onOpenDrawer: () -> Unit,
     onShowTerminal: () -> Unit,
+    onOpenUsage: (() -> Unit)?,
 ) {
     val (label, color) = when {
         !connected -> R.string.chat_status_disconnected to ChatColors.muted
@@ -120,6 +122,10 @@ private fun ChatTopBar(
                     Text(stringResource(label), color = color, fontSize = 13.sp, maxLines = 1)
                 }
             }
+            if (onOpenUsage != null) Box(
+                Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenUsage),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Default.DataUsage, stringResource(R.string.usage_open), tint = ChatColors.ink, modifier = Modifier.size(20.dp)) }
             ModeSwitch(chatSelected = true, onSelect = { if (!it) onShowTerminal() })
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.line))
@@ -134,6 +140,7 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onShowTerminal: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenUsage: (() -> Unit)? = null,
 ) {
     val state by actions.state.collectAsState()
     val context = LocalContext.current
@@ -150,7 +157,7 @@ fun ChatScreen(
     BoxWithConstraints(modifier.fillMaxSize().background(ChatColors.bg)) {
         val maxCardHeight = maxHeight * 0.6f
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal)
+            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage)
             if (state.awaitingChoice) ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {

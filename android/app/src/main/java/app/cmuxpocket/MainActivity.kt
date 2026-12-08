@@ -597,6 +597,15 @@ fun CmuxApp(
         keyboard?.hide()
     }
     val chatTitle = (activeSurfaces.firstOrNull { it.id == selectedSurfaceId } ?: activeSurfaces.firstOrNull())?.displayTitle.orEmpty()
+    // Sheet state lives here, not on the capability, so a short disconnect does not close it.
+    var showUsage by remember { mutableStateOf(false) }
+    if (showUsage) {
+        app.cmuxpocket.usage.UsageSheet(
+            connected = status == ConnectionStatus.CONNECTED,
+            fetch = { fresh -> viewModel.usageAccounts(fresh) },
+            onDismiss = { showUsage = false },
+        )
+    }
     val chatScreen: @Composable () -> Unit = {
         ChatScreen(
             actions = viewModel.chat,
@@ -604,6 +613,7 @@ fun CmuxApp(
             connected = status == ConnectionStatus.CONNECTED,
             onOpenDrawer = { showSessionSurfaceDrawer = true },
             onShowTerminal = { viewModel.setChatMode(false) },
+            onOpenUsage = if (gatewayCapabilities.contains("usage.v1")) ({ showUsage = true }) else null,
         )
     }
 

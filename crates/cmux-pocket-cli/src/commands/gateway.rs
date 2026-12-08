@@ -80,7 +80,8 @@ pub async fn handle_gateway(
                     .with_host_controller(Arc::new(MacOsHostController::new(
                         config.cmux_path.clone(),
                     )))
-                    .with_updates_dir(config.resolve_updates_dir(paths)),
+                    .with_updates_dir(config.resolve_updates_dir(paths))
+                    .with_quota_command(config.resolve_quota_command(paths)),
             );
 
             let listener = match gateway.start().await {
