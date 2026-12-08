@@ -38,7 +38,7 @@ impl MenuState {
 }
 
 /// Drops box-drawing side borders but keeps the indentation inside them.
-fn unbox(line: &str) -> String {
+pub(super) fn unbox(line: &str) -> String {
     let line = line.trim_end();
     let lead = line.len() - line.trim_start().len();
     let rest = &line[lead..];
@@ -100,7 +100,7 @@ fn parse_option(idx: usize, line: &str) -> Option<Opt> {
 
 /// Start/end (inclusive) of the last ordinary input box: a rule, a `❯` line, any
 /// draft lines, then a rule.
-fn last_input_box(lines: &[String]) -> Option<(usize, usize)> {
+pub(super) fn last_input_box(lines: &[String]) -> Option<(usize, usize)> {
     let mut found = None;
     for i in 0..lines.len().saturating_sub(1) {
         if is_rule(&lines[i]) && lines[i + 1].trim_start().starts_with('❯') {

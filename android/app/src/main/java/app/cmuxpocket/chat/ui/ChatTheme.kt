@@ -30,6 +30,10 @@ object ChatColors {
     val onClay = Color.White
     /** Lighter than [clay], which is below 4.5:1 as small text on [composer]. */
     val clayText = Color(0xFFD97757)
+    /** Selected permission mode, working ring. */
+    val blue = Color(0xFF65A3EE)
+    val purple = Color(0xFF9642FF)
+    val green = Color(0xFF3D9784)
     val red = Color(0xFFC7403D)
     // Not in the Claude screenshot: state colours, toned down to sit with the neutrals.
     val ok = Color(0xFF8DAA8A)

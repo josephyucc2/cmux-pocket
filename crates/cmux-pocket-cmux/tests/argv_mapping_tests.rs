@@ -142,6 +142,10 @@ fn test_send_input_special_keys() {
 
     // Ctrl-C / Ctrl-D
     assert_eq!(
+        send_input_args(surf, "\u{001b}[Z", TerminalInputKind::Key, LEGACY),
+        vec!["send-key", "--surface", surf, "shift+tab"]
+    );
+    assert_eq!(
         send_input_args(surf, "\u{0003}", TerminalInputKind::Key, LEGACY,),
         vec!["send-key", "--surface", surf, "ctrl-c"]
     );

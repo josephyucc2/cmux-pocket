@@ -12,23 +12,21 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -37,10 +35,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,14 +54,21 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.core.content.FileProvider
 import app.cmuxpocket.R
 import app.cmuxpocket.chat.ChatActions
 import app.cmuxpocket.chat.ChatAttachment
 import app.cmuxpocket.chat.ChatUiState
+import app.cmuxpocket.chat.ComposerButtons
+import app.cmuxpocket.chat.composerButtons
+import app.cmuxpocket.chat.composerExpanded
 import app.cmuxpocket.chat.isImagePath
+import app.cmuxpocket.chat.modelLabel
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,11 +81,12 @@ private fun displayName(context: Context, uri: Uri): String =
         }
     }.getOrNull() ?: uri.lastPathSegment ?: "file"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val disabled = state.awaitingChoice
-    var menuOpen by remember { mutableStateOf(false) }
+    var sheetOpen by remember { mutableStateOf(false) }
     // The surface that was showing when an external screen was opened; a result for another surface is dropped.
     var launchSurface by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -122,112 +134,178 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
     }
 
     val working = state.status == SurfaceAgentStatus.WORKING
+    val buttons = composerButtons(working, field.text, state.attachments.size)
+    var focused by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    // Hiding the keyboard leaves Compose focus behind; the card folds back to the pill with the keyboard.
+    val imeVisible = WindowInsets.isImeVisible
+    var imeWasVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(imeVisible) {
+        if (imeWasVisible && !imeVisible) focusManager.clearFocus()
+        imeWasVisible = imeVisible
+    }
+    val expansion = animateFloatAsState(
+        if (composerExpanded(focused, field.text, state.attachments.size)) 1f else 0f, tween(180), label = "composer",
+    )
+
+    if (sheetOpen) ChatAddSheet(
+        state, actions,
+        onCamera = {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted) launchCamera() else {
+                launchSurface = state.surfaceId
+                cameraPermission.launch(Manifest.permission.CAMERA)
+            }
+        },
+        onPhotos = {
+            launchSurface = state.surfaceId
+            pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
+        onFiles = { launchSurface = state.surfaceId; pickFiles.launch(arrayOf("*/*")) },
+        onDismiss = { sheetOpen = false },
+    )
 
     Column(modifier) {
         if (working && field.text.isNotBlank()) {
-            Text(stringResource(R.string.chat_queue_hint), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 6.dp))
+            Text(stringResource(R.string.chat_queue_hint), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(start = 30.dp, end = 30.dp, bottom = 6.dp))
         }
         val shape = RoundedCornerShape(26.dp)
-        Column(
-            Modifier.padding(horizontal = 12.dp).fillMaxWidth()
-                .clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)
-                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
-        ) {
-            if (state.attachments.isNotEmpty()) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.attachments.forEach { AttachmentChip(it) { actions.removeAttachment(it.id) } }
-                }
-            }
-            BasicTextField(
-                value = field,
-                onValueChange = {
-                    field = it
-                    if (it.text != state.draft) actions.setDraft(it.text)
-                },
-                enabled = !disabled,
-                maxLines = 8,
-                textStyle = TextStyle(color = ChatColors.ink, fontSize = 15.sp, lineHeight = 23.sp),
-                cursorBrush = SolidColor(ChatColors.clay),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                decorationBox = { inner ->
-                    Box(Modifier.heightIn(min = 24.dp)) {
-                        if (field.text.isEmpty()) {
-                            Text(
-                                stringResource(if (disabled) R.string.chat_hint_answer_first else R.string.chat_hint_reply),
-                                color = ChatColors.ink3, fontSize = 15.sp,
-                            )
-                        }
-                        inner()
-                    }
-                },
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    RoundButton(
-                        size = 40, enabled = !disabled, description = stringResource(R.string.chat_add),
-                        modifier = Modifier.background(if (menuOpen) ChatColors.composerLine else ChatColors.chip, CircleShape),
-                        onClick = { menuOpen = true },
-                    ) { Icon(Icons.Default.Add, null, tint = ChatColors.onChip, modifier = Modifier.size(20.dp)) }
-                    DropdownMenu(menuOpen, { menuOpen = false }, Modifier.width(216.dp).background(ChatColors.chip)) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_add_photo), color = ChatColors.ink, fontSize = 15.sp) },
-                            onClick = {
-                                menuOpen = false
-                                launchSurface = state.surfaceId
-                                pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_add_camera), color = ChatColors.ink, fontSize = 15.sp) },
-                            onClick = {
-                                menuOpen = false
-                                val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                                    android.content.pm.PackageManager.PERMISSION_GRANTED
-                                if (granted) launchCamera() else {
-                                    launchSurface = state.surfaceId
-                                    cameraPermission.launch(Manifest.permission.CAMERA)
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_add_file), color = ChatColors.ink, fontSize = 15.sp) },
-                            onClick = {
-                                menuOpen = false
-                                launchSurface = state.surfaceId
-                                pickFiles.launch(arrayOf("*/*"))
-                            },
-                        )
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(ChatColors.composerLine))
-                        Text(stringResource(R.string.chat_add_note), color = ChatColors.ink2, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+        ComposerLayout(
+            expansion,
+            Modifier.padding(horizontal = 16.dp).fillMaxWidth()
+                .clip(shape).background(ChatColors.composer.copy(alpha = 0.96f)).border(1.dp, ChatColors.composerLine, shape)
+                // The whole box is the touch target of the one-line text field.
+                .clickable(remember { MutableInteractionSource() }, indication = null, enabled = !disabled) { focus.requestFocus() },
+            attachments = {
+                if (state.attachments.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.attachments.forEach { AttachmentChip(it) { actions.removeAttachment(it.id) } }
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                if (working) {
-                    RoundButton(
-                        size = 32, enabled = true, description = stringResource(R.string.chat_stop),
-                        modifier = Modifier.border(1.dp, ChatColors.composerLine, CircleShape), onClick = actions::stop,
-                    ) { Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(ChatColors.ink)) }
-                    Spacer(Modifier.width(2.dp))
-                }
-                RoundButton(
-                    size = 40, enabled = !disabled, description = stringResource(R.string.chat_mic),
-                    modifier = Modifier.background(ChatColors.chip, CircleShape),
-                    onClick = {
-                        launchSurface = state.surfaceId
-                        val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
-                        try { speech.launch(intent) } catch (_: ActivityNotFoundException) {
-                            Toast.makeText(context, R.string.chat_no_speech, Toast.LENGTH_SHORT).show()
+            },
+            text = {
+                BasicTextField(
+                    value = field,
+                    onValueChange = {
+                        field = it
+                        if (it.text != state.draft) actions.setDraft(it.text)
+                    },
+                    enabled = !disabled,
+                    maxLines = 8,
+                    textStyle = TextStyle(color = ChatColors.ink, fontSize = 17.sp, lineHeight = 24.sp),
+                    cursorBrush = SolidColor(ChatColors.ink),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused },
+                    decorationBox = { inner ->
+                        Box(Modifier.heightIn(min = 24.dp), Alignment.CenterStart) {
+                            if (field.text.isEmpty()) {
+                                Text(
+                                    stringResource(if (disabled) R.string.chat_hint_answer_first else R.string.chat_hint_reply),
+                                    color = ChatColors.ink3, fontSize = 17.sp, lineHeight = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
                         }
                     },
-                ) { Icon(Icons.Default.Mic, null, tint = ChatColors.ink2, modifier = Modifier.size(20.dp)) }
+                )
+            },
+            add = {
                 RoundButton(
-                    size = 40, enabled = state.canSend, description = stringResource(R.string.chat_send),
-                    modifier = Modifier.background(ChatColors.clay, CircleShape), onClick = actions::send,
-                ) { Icon(Icons.Default.ArrowUpward, null, tint = ChatColors.onClay, modifier = Modifier.size(20.dp)) }
-            }
-        }
+                    size = 36, enabled = !disabled, description = stringResource(R.string.chat_add),
+                    modifier = Modifier.background(ChatColors.chip, CircleShape), onClick = { sheetOpen = true },
+                ) { Icon(ChatIcons.Plus, null, tint = ChatColors.onChip, modifier = Modifier.size(18.dp)) }
+            },
+            model = {
+                // Display only: "/model" asks for confirmation mid-conversation and rewrites the account's default model.
+                state.model?.let { model ->
+                    Row(
+                        Modifier.height(36.dp).background(ChatColors.chip, CircleShape).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(modelLabel(model), color = ChatColors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        state.effort?.let { Text(it.replaceFirstChar(Char::uppercase), color = ChatColors.ink2, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
+                    }
+                }
+            },
+            trailing = {
+                Row {
+                    if (buttons == ComposerButtons.STOP_AND_SEND) RoundButton(
+                        size = 36, enabled = true, description = stringResource(R.string.chat_stop),
+                        modifier = Modifier.border(1.dp, ChatColors.composerLine, CircleShape), onClick = actions::stop,
+                    ) { StopSquare() }
+                    RoundButton(
+                        size = 36, enabled = !disabled, description = stringResource(R.string.chat_mic),
+                        modifier = Modifier.background(ChatColors.chip, CircleShape),
+                        onClick = {
+                            launchSurface = state.surfaceId
+                            val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+                            try { speech.launch(intent) } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, R.string.chat_no_speech, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) { Icon(ChatIcons.Mic, null, tint = ChatColors.ink2, modifier = Modifier.size(20.dp)) }
+                    if (buttons == ComposerButtons.STOP) RoundButton(
+                        size = 36, enabled = true, description = stringResource(R.string.chat_stop),
+                        modifier = Modifier.background(ChatColors.clay, CircleShape), onClick = actions::stop,
+                    ) { StopSquare() } else RoundButton(
+                        size = 36, enabled = state.canSend, description = stringResource(R.string.chat_send),
+                        modifier = Modifier.background(ChatColors.clay, CircleShape), onClick = actions::send,
+                    ) { Icon(ChatIcons.Up, null, tint = ChatColors.onClay, modifier = Modifier.size(18.dp)) }
+                }
+            },
+        )
+        // The Claude app keeps 8dp above the navigation bar, 16dp above the keyboard.
+        Spacer(Modifier.layout { _, _ -> layout(0, lerp(8.dp, 16.dp, expansion.value).roundToPx()) {} })
+    }
+}
+
+@Composable
+private fun StopSquare() = Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.dp)).background(ChatColors.ink))
+
+/**
+ * Pill (＋, text, trailing in one 52dp row) at [expansion] 0, card (attachments, text, button row) at 1.
+ * One layout for both, so the text field keeps its focus and keyboard while it moves.
+ */
+@Composable
+private fun ComposerLayout(
+    expansion: State<Float>,
+    modifier: Modifier,
+    attachments: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    add: @Composable () -> Unit,
+    model: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+) = Layout(
+    content = { Box { attachments() }; Box { text() }; Box { add() }; Box { model() }; Box { trailing() } },
+    modifier = modifier,
+) { items, constraints ->
+    val p = expansion.value
+    val width = constraints.maxWidth
+    val edge = 2.dp.roundToPx()
+    val side = 14.dp.roundToPx()
+    val gap = 8.dp.roundToPx()
+    val loose = Constraints(maxWidth = width)
+    val att = items[0].measure(loose)
+    val plus = items[2].measure(loose)
+    val end = items[4].measure(loose)
+    val textX = lerp(edge + plus.width + gap, side, p)
+    val textEnd = lerp(width - edge - end.width, width - side, p)
+    val field = items[1].measure(Constraints.fixedWidth((textEnd - textX).coerceAtLeast(0)))
+    val pillX = edge + plus.width + 2.dp.roundToPx()
+    val pill = items[3].measure(Constraints(maxWidth = (width - edge - end.width - pillX).coerceAtLeast(0)))
+    val row = plus.height + 2 * edge
+    val textY = lerp((row - field.height) / 2, att.height + 16.dp.roundToPx(), p)
+    val height = lerp(row, att.height + 16.dp.roundToPx() + field.height + gap + row, p)
+    layout(width, height) {
+        val rowY = height - edge - plus.height
+        if (att.height > 0) att.placeWithLayer(0, 0) { alpha = p }
+        plus.place(edge, rowY)
+        if (p > 0f) pill.placeWithLayer(pillX, rowY + (plus.height - pill.height) / 2) { alpha = p }
+        end.place(width - edge - end.width, rowY)
+        field.place(textX, textY)
     }
 }
 

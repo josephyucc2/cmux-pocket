@@ -40,6 +40,8 @@ private data class HistoryResult(
     val items: List<ChatItem> = emptyList(),
     val cursor: String? = null,
     val reset: Boolean = false,
+    val model: String? = null,
+    val effort: String? = null,
 )
 
 /** A sent prompt not yet seen in the transcript. [sawUser]: a later user message arrived that did not match. */
@@ -60,6 +62,10 @@ private class SurfaceChat {
     var awaiting = false
     var prompt: ChatPrompt? = null
     var answering = false
+    var model: String? = null
+    var effort: String? = null
+    var mode: String? = null
+    var unsupportedModes: Set<String> = emptySet()
 }
 
 private const val UPLOAD_CHUNK = 1_048_576
@@ -180,6 +186,8 @@ class ChatController(
         s.items = mergeChatItems(s.items, r.items, r.reset).takeLast(MAX_ITEMS)
         s.pending = if (r.reset && !sameSession) emptyList() else dropMatched(s.pending, fresh)
         prunePending(s)
+        if (!sameSession) { s.model = null; s.effort = null; s.mode = null; s.unsupportedModes = emptySet() }
+        if (r.model != null) { s.model = r.model; s.effort = r.effort }
         s.sessionId = r.sessionId
         s.hasSession = r.sessionId != null
         s.cursor = r.cursor
@@ -214,6 +222,7 @@ class ChatController(
             surfaceId = sid, loading = !s.loaded, hasSession = s.hasSession, status = status, rows = s.rows,
             awaitingChoice = s.awaiting, prompt = s.prompt, answering = s.answering, draft = s.draft,
             attachments = s.attachments, sending = s.sending, error = error,
+            model = s.model, effort = s.effort, mode = s.mode, unsupportedModes = s.unsupportedModes,
         )
     }
 
@@ -270,6 +279,45 @@ class ChatController(
                 }
             }
             readPrompt(sid, afterAnswer = true)
+        }
+    }
+
+    override fun refreshMode() {
+        val sid = cur ?: return
+        scope.launch {
+            inputMutex.withLock {
+                chatOf(sid).mode = try {
+                    callRpc("chat.mode.get", buildJsonObject { put("surface_id", sid) }, 5_000).jsonObject["mode"]?.jsonPrimitive?.contentOrNull
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            publish()
+        }
+    }
+
+    override fun setMode(mode: PermissionMode) {
+        val sid = cur ?: return
+        val s = chatOf(sid)
+        if (s.mode == mode.wire) return
+        scope.launch {
+            inputMutex.withLock {
+                try {
+                    callRpc("chat.mode.set", buildJsonObject { put("surface_id", sid); put("mode", mode.wire) }, 20_000)
+                    s.mode = mode.wire
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The cycle may have stopped on another mode; the next refresh reads it.
+                    s.mode = null
+                    val (code, message) = rpcError(e)
+                    if (code == MODE_UNSUPPORTED) s.unsupportedModes += mode.wire
+                    fail(message?.takeIf { it.any { c -> c in '\u4e00'..'\u9fff' } } ?: "切換模式失敗，請到終端確認")
+                }
+            }
+            publish()
         }
     }
 

@@ -440,4 +440,28 @@ class ChatControllerTest {
         runCurrent()
         assertEquals(listOf("other"), f.controller.state.value.rows.map { (it as ChatRow.User).text })
     }
+
+    @Test fun permissionModeIsReadSetAndAnUnsupportedOneRemembered() = runTest {
+        val f = Fixture(this); f.standard()
+        f.handlers["chat.history"] = { JsonObject(history("a") + mapOf("model" to JsonPrimitive("claude-opus-5-5"), "effort" to JsonPrimitive("high"))) }
+        f.handlers["chat.mode.get"] = { buildJsonObject { put("mode", "manual") } }
+        f.handlers["chat.mode.set"] = { p ->
+            if (p["mode"]!!.jsonPrimitive.content == "auto") throw Exception("RPC Error: {\"code\":-32041,\"message\":\"不支援\"}")
+            ok
+        }
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.controller.refreshMode(); settle()
+        assertEquals("manual", f.controller.state.value.mode)
+        f.controller.setMode(PermissionMode.MANUAL); settle()
+        assertEquals(0, f.count("chat.mode.set"))
+        f.controller.setMode(PermissionMode.PLAN); settle()
+        assertEquals("plan", f.controller.state.value.mode)
+        f.controller.setMode(PermissionMode.AUTO); settle()
+        assertEquals(setOf("auto"), f.controller.state.value.unsupportedModes)
+        assertEquals("不支援", f.controller.state.value.error)
+        // An update without a reply in it keeps the model.
+        f.updates.emit(history("a", userItem("u", "x"), reset = false)); settle()
+        assertEquals("claude-opus-5-5" to "high", f.controller.state.value.run { model to effort })
+    }
 }

@@ -8,12 +8,14 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 use crate::chat::files::{self, MAX_UPLOAD_BYTES};
-use crate::chat::{self, menu};
+use crate::chat::{self, menu, mode};
 use crate::dispatch::DispatchContext;
 use crate::error::GatewayError;
 
 /// Screen lines read when looking for a menu.
 const SCREEN_LINES: usize = 120;
+/// `chat.mode.set`: the session's Shift+Tab cycle does not have that mode.
+const CODE_MODE_UNSUPPORTED: i32 = -32041;
 
 async fn fail(
     ctx: &DispatchContext<'_>,
@@ -80,6 +82,26 @@ pub(crate) async fn dispatch(
             Err(e) => backend_fail(ctx, id_val, e).await,
         },
         "chat.answer" => answer(ctx, id_val, surface_id, params).await,
+        "chat.mode.get" => match mode::get_mode(ctx.backend, surface_id).await {
+            Ok(state) => ok(ctx, id_val, json!({"mode": state.map(|s| s.mode)})).await,
+            Err(e) => backend_fail(ctx, id_val, e).await,
+        },
+        "chat.mode.set" => {
+            let result = mode::set_mode(ctx.backend, surface_id, text("mode").unwrap_or("")).await;
+            match result {
+                Ok(mode) => ok(ctx, id_val, json!({"mode": mode})).await?,
+                Err(mode::SetModeError::Invalid) => {
+                    fail(ctx, id_val, CODE_INVALID_PARAMS, "mode must be manual, accept_edits, plan or auto").await?
+                }
+                Err(mode::SetModeError::Unsupported) => {
+                    fail(ctx, id_val, CODE_MODE_UNSUPPORTED, "這個 session 不支援這個模式").await?
+                }
+                Err(mode::SetModeError::Refused(m)) => fail(ctx, id_val, CODE_BACKEND_UNAVAILABLE, m).await?,
+                Err(mode::SetModeError::Backend(e)) => backend_fail(ctx, id_val, e).await?,
+            }
+            ctx.callbacks.request_priority_refresh(surface_id.to_string());
+            Ok(())
+        }
         "file.read" => read_file(ctx, id_val, surface_id, params).await,
         "chat.image" => read_image(ctx, id_val, surface_id, params).await,
         _ => super::send_unknown_method(ctx, id_val, method).await,

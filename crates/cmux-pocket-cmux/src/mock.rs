@@ -243,6 +243,7 @@ pub struct MockCmuxBackend {
     screen_texts: Arc<Mutex<HashMap<String, String>>>,
     /// Every `send_input` call as (surface, text), for asserting what was typed.
     sent_inputs: Arc<Mutex<Vec<(String, String)>>>,
+    shift_tab_screens: Arc<Mutex<Vec<String>>>,
 }
 
 impl Default for MockCmuxBackend {
@@ -397,6 +398,7 @@ impl MockCmuxBackend {
             claude_sessions: Arc::new(Mutex::new(HashMap::new())),
             screen_texts: Arc::new(Mutex::new(HashMap::new())),
             sent_inputs: Arc::new(Mutex::new(Vec::new())),
+            shift_tab_screens: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -414,6 +416,11 @@ impl MockCmuxBackend {
         self.screen_texts
             .lock()
             .insert(surface_id.to_string(), text.to_string());
+    }
+
+    /// Screens that successive Shift+Tab presses show, repeating from the first.
+    pub fn set_shift_tab_screens(&self, screens: Vec<String>) {
+        *self.shift_tab_screens.lock() = screens;
     }
 
     /// Returns every (surface, text) passed to `send_input` so far.
@@ -756,6 +763,13 @@ impl CmuxBackend for MockCmuxBackend {
         self.sent_inputs
             .lock()
             .push((surface_id.to_string(), text.to_string()));
+        if text == "\x1b[Z" {
+            let mut screens = self.shift_tab_screens.lock();
+            if !screens.is_empty() {
+                self.set_screen_text(surface_id, &screens[0]);
+                screens.rotate_left(1);
+            }
+        }
         let mut sessions = self.sessions.lock();
         let session = sessions
             .entry(surface_id.to_string())
