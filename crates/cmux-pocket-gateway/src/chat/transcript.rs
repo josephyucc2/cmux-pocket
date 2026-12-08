@@ -149,8 +149,46 @@ fn tool_input_text(name: &str, input: &Value) -> String {
     )
 }
 
-fn user_items(v: &Value, prefix: &str) -> Vec<Value> {
+/// Claude Code writes `[Image: source: <path>]` as a meta line right after a
+/// prompt whose image it read from a file.
+fn image_source(content: &Value) -> Option<&str> {
+    let t = match content {
+        Value::String(s) => s.as_str(),
+        Value::Array(b) if b.len() == 1 => b[0].get("text")?.as_str()?,
+        _ => return None,
+    };
+    let path = t.trim().strip_prefix("[Image: source: ")?.strip_suffix(']')?;
+    (!path.is_empty()).then_some(path)
+}
+
+/// Drops the `[Image #N]` placeholders Claude Code puts where an image was pasted.
+fn strip_image_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("[Image #") {
+        let tail = &rest[i + 8..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && tail[digits..].starts_with(']') {
+            out.push_str(&rest[..i]);
+            rest = &tail[digits + 1..];
+        } else {
+            out.push_str(&rest[..i + 8]);
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// `line_id` is `o<byte offset>` of the line; image refs point back at it so
+/// the phone can fetch the inline (base64) data later with `chat.image`.
+fn user_items(v: &Value, prefix: &str, line_id: &str) -> Vec<Value> {
     let meta = flag(v, "isMeta") || flag(v, "isCompactSummary");
+    if meta {
+        if let Some(path) = image_source(&v["message"]["content"]) {
+            return vec![json!({"kind": IMAGE_SOURCE, "path": path})];
+        }
+    }
     let origin = v
         .get("origin")
         .and_then(|o| o.get("kind"))
@@ -169,6 +207,7 @@ fn user_items(v: &Value, prefix: &str) -> Vec<Value> {
             let mut texts = Vec::new();
             let mut raw_text_blocks = 0;
             let mut has_image = false;
+            let mut images = Vec::new();
             let mut first = None;
             let mut results = Vec::new();
             for (i, b) in blocks.iter().enumerate() {
@@ -183,6 +222,9 @@ fn user_items(v: &Value, prefix: &str) -> Vec<Value> {
                     Some("image") => {
                         has_image = true;
                         first.get_or_insert(i);
+                        if b["source"]["type"].as_str() == Some("base64") {
+                            images.push(json!({"ref": format!("{line_id}:{i}")}));
+                        }
                     }
                     Some("tool_result") => {
                         let full = tool_result_text(&b["content"]);
@@ -198,7 +240,9 @@ fn user_items(v: &Value, prefix: &str) -> Vec<Value> {
                     _ => {}
                 }
             }
-            let text = if !texts.is_empty() {
+            let text = if !images.is_empty() {
+                Some(strip_image_tags(&texts.join("\n")))
+            } else if !texts.is_empty() {
                 Some(texts.join("\n"))
             } else if raw_text_blocks == 0 && has_image && matches!(origin, None | Some("human")) {
                 Some("[圖片]".to_string())
@@ -206,11 +250,15 @@ fn user_items(v: &Value, prefix: &str) -> Vec<Value> {
                 None
             };
             if let (false, Some(text)) = (meta, text) {
-                items.push(json!({
+                let mut item = json!({
                     "id": format!("{prefix}:{}", first.unwrap_or(0)),
                     "kind": "user",
                     "text": text,
-                }));
+                });
+                if !images.is_empty() && matches!(origin, None | Some("human")) {
+                    item["images"] = Value::Array(images);
+                }
+                items.push(item);
             }
             items.extend(results);
         }
@@ -308,7 +356,7 @@ pub fn parse_line(line: &str, fallback_id: &str) -> Vec<Value> {
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_id);
     match v.get("type").and_then(Value::as_str) {
-        Some("user") => user_items(&v, prefix),
+        Some("user") => user_items(&v, prefix, fallback_id),
         Some("assistant") => assistant_items(&v, prefix),
         Some("attachment") => queued_items(&v, prefix),
         _ => vec![],
@@ -347,7 +395,7 @@ fn parse_buffer(buf: &[u8], base: u64, skip_first_partial: bool) -> (Vec<Value>,
             None => return (vec![], base + last_nl as u64 + 1),
         }
     }
-    let mut items = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
     let mut pos = start;
     while pos <= last_nl {
         let end = pos + buf[pos..].iter().position(|b| *b == b'\n').unwrap_or(0);
@@ -356,7 +404,74 @@ fn parse_buffer(buf: &[u8], base: u64, skip_first_partial: bool) -> (Vec<Value>,
         }
         pos = end + 1;
     }
-    (items, base + last_nl as u64 + 1)
+    (attach_image_sources(items), base + last_nl as u64 + 1)
+}
+
+/// Internal marker kind: a `[Image: source: ..]` line, merged into the prompt before it.
+const IMAGE_SOURCE: &str = "image_source";
+
+/// Gives each inline image of a prompt the file path Claude Code read it from,
+/// in order. shortcut: a source line in the next incremental read than its
+/// prompt is dropped (the image still loads by ref); both are written together.
+fn attach_image_sources(items: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(items.len());
+    let mut target: Option<usize> = None;
+    for item in items {
+        if item["kind"] != IMAGE_SOURCE {
+            if item["kind"] == "user" {
+                target = item.get("images").map(|_| out.len());
+            }
+            out.push(item);
+            continue;
+        }
+        let Some(t) = target else { continue };
+        if let Some(Value::Array(images)) = out[t].get_mut("images") {
+            if let Some(img) = images.iter_mut().find(|i| i.get("path").is_none()) {
+                img["path"] = item["path"].clone();
+            }
+        }
+    }
+    out
+}
+
+/// Longest transcript line [image_block] will read (a 10 MB image is ~14 MB base64).
+const MAX_IMAGE_LINE: u64 = 16 << 20;
+
+/// Decodes the inline image `ref` (`o<line offset>:<block index>`, from a user
+/// item's `images`) out of the transcript. Returns (media type, bytes).
+pub fn image_block(path: &Path, image_ref: &str, max_bytes: u64) -> Result<(String, Vec<u8>), String> {
+    let bad = || "image not found".to_string();
+    let (off, index) = image_ref
+        .strip_prefix('o')
+        .and_then(|r| r.split_once(':'))
+        .and_then(|(o, i)| Some((o.parse::<u64>().ok()?, i.parse::<usize>().ok()?)))
+        .ok_or_else(bad)?;
+    let mut file = File::open(path).map_err(|_| bad())?;
+    let len = file.metadata().map_err(|_| bad())?.len();
+    if off >= len || (off > 0 && read_range(&mut file, off - 1, off).map_err(|_| bad())?.first() != Some(&b'\n')) {
+        return Err(bad());
+    }
+    let buf = read_range(&mut file, off, len.min(off + MAX_IMAGE_LINE)).map_err(|_| bad())?;
+    let end = buf.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
+    let v: Value = serde_json::from_slice(&buf[..end]).map_err(|_| bad())?;
+    if v["type"] != "user" || flag(&v, "isSidechain") {
+        return Err(bad());
+    }
+    let src = &v["message"]["content"][index]["source"];
+    if v["message"]["content"][index]["type"] != "image" || src["type"] != "base64" {
+        return Err(bad());
+    }
+    let data = src["data"].as_str().ok_or_else(bad)?;
+    if data.len() as u64 > max_bytes / 3 * 4 + 4 {
+        return Err("image too large".to_string());
+    }
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| bad())?;
+    if bytes.len() as u64 > max_bytes {
+        return Err("image too large".to_string());
+    }
+    let mime = src["media_type"].as_str().unwrap_or("image/png").to_string();
+    Ok((mime, bytes))
 }
 
 fn read_range(file: &mut File, from: u64, to: u64) -> io::Result<Vec<u8>> {
@@ -498,6 +613,40 @@ mod tests {
 
         let items = parse_line(&user("u3", json!([{"type":"image"}])).to_string(), "x");
         assert_eq!(items[0]["text"], "[圖片]");
+    }
+
+    #[test]
+    fn inline_images_become_refs_with_source_paths() {
+        let img = |d: &str| json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":d}});
+        let mut prompt = user("u9", json!([{"type":"text","text":"[Image #1] ok [Image #2]"}, img("QUJD"), img("REVG")]));
+        prompt["origin"] = json!({"kind":"human"});
+        let mut src = user("m1", json!([{"type":"text","text":"[Image: source: /up/a.png]"}]));
+        src["isMeta"] = json!(true);
+        let buf = format!("{}{}", line(prompt.clone()), line(src));
+        let (items, _) = parse_buffer(buf.as_bytes(), 0, false);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["text"], "ok");
+        assert_eq!(items[0]["images"], json!([{"ref":"o0:1","path":"/up/a.png"},{"ref":"o0:2"}]));
+        let raw = items[0].to_string();
+        assert!(!raw.contains("QUJD") && !raw.contains("REVG"), "base64 must not reach the phone");
+
+        let path = temp_file("imgref");
+        std::fs::write(&path, format!("{{\"type\":\"x\"}}\n{}", line(prompt))).unwrap();
+        let first = std::fs::read(&path).unwrap().iter().position(|b| *b == b'\n').unwrap() + 1;
+        let (mime, bytes) = image_block(&path, &format!("o{first}:2"), 1 << 20).unwrap();
+        assert_eq!((mime.as_str(), bytes.as_slice()), ("image/png", &b"DEF"[..]));
+        assert!(image_block(&path, &format!("o{first}:0"), 1 << 20).is_err()); // text block
+        assert!(image_block(&path, &format!("o{}:1", first + 1), 1 << 20).is_err()); // not a line start
+        assert!(image_block(&path, "o0:1", 1 << 20).is_err()); // not a user line
+        assert!(image_block(&path, "x", 1 << 20).is_err());
+        assert_eq!(image_block(&path, &format!("o{first}:1"), 1).unwrap_err(), "image too large");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn strips_only_image_tags() {
+        assert_eq!(strip_image_tags("[Image #1]好"), "好");
+        assert_eq!(strip_image_tags("a [Image #x] [Image #12]"), "a [Image #x]");
     }
 
     #[test]

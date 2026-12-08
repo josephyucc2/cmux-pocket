@@ -81,6 +81,7 @@ pub(crate) async fn dispatch(
         },
         "chat.answer" => answer(ctx, id_val, surface_id, params).await,
         "file.read" => read_file(ctx, id_val, surface_id, params).await,
+        "chat.image" => read_image(ctx, id_val, surface_id, params).await,
         _ => super::send_unknown_method(ctx, id_val, method).await,
     }
 }
@@ -144,10 +145,12 @@ async fn read_file(
         Ok(None) => return fail(ctx, id_val, CODE_INVALID_PARAMS, files::DENIED).await,
         Err(e) => return backend_fail(ctx, id_val, e).await,
     };
+    // The uploads dir too: the phone shows the images it attached to prompts.
     let roots: Vec<PathBuf> = [session.cwd, session.launch_working_directory]
         .into_iter()
         .flatten()
         .map(PathBuf::from)
+        .chain(std::iter::once(ctx.uploads_root.to_path_buf()))
         .collect();
     let path = path.to_string();
     let offset = params.get("offset").and_then(Value::as_u64);
@@ -159,6 +162,53 @@ async fn read_file(
     .await;
     match result {
         Ok(Ok(v)) => ok(ctx, id_val, v).await,
+        Ok(Err(msg)) => fail(ctx, id_val, CODE_INVALID_PARAMS, msg).await,
+        Err(_) => fail(ctx, id_val, CODE_INVALID_PARAMS, files::DENIED).await,
+    }
+}
+
+/// Largest chunk `chat.image` returns, matching the phone's upload chunk.
+const IMAGE_CHUNK: u64 = 1 << 20;
+
+/// An image pasted into a prompt lives base64 inside the transcript line; the
+/// history only carries a ref to it, fetched here in chunks of at most 1 MB.
+async fn read_image(
+    ctx: &DispatchContext<'_>,
+    id_val: &Value,
+    surface_id: &str,
+    params: &Value,
+) -> Result<(), GatewayError> {
+    let Some(image_ref) = params.get("ref").and_then(Value::as_str).map(str::to_string) else {
+        return fail(ctx, id_val, CODE_INVALID_PARAMS, "ref is required").await;
+    };
+    let session = match chat::lookup_session(ctx.backend, ctx.identity, surface_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return fail(ctx, id_val, CODE_INVALID_PARAMS, files::DENIED).await,
+        Err(e) => return backend_fail(ctx, id_val, e).await,
+    };
+    let path = PathBuf::from(session.transcript_path);
+    let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let length = params
+        .get("length")
+        .and_then(Value::as_u64)
+        .unwrap_or(IMAGE_CHUNK)
+        .min(IMAGE_CHUNK);
+    let result = tokio::task::spawn_blocking(move || {
+        chat::transcript::image_block(&path, &image_ref, files::MAX_IMAGE_BYTES)
+    })
+    .await;
+    match result {
+        Ok(Ok((mime, bytes))) => {
+            let size = bytes.len() as u64;
+            let start = offset.min(size) as usize;
+            let end = (offset.saturating_add(length)).min(size) as usize;
+            ok(ctx, id_val, json!({
+                "mime": mime,
+                "size": size,
+                "data_base64": B64.encode(&bytes[start..end]),
+            }))
+            .await
+        }
         Ok(Err(msg)) => fail(ctx, id_val, CODE_INVALID_PARAMS, msg).await,
         Err(_) => fail(ctx, id_val, CODE_INVALID_PARAMS, files::DENIED).await,
     }

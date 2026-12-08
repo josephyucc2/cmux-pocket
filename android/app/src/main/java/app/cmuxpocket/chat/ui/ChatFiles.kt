@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.cmuxpocket.R
+import app.cmuxpocket.chat.CHAT_IMAGE_PREFIX
 import app.cmuxpocket.chat.ChatActions
 import app.cmuxpocket.chat.isImagePath
 import app.cmuxpocket.chat.isMarkdownPath
@@ -58,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A file shown full screen above the conversation. */
 sealed interface ChatPreview {
@@ -77,13 +79,16 @@ private val fileCache = object : LruCache<String, Any>(24 * 1024 * 1024) {
     }
 }
 private val downloads = Semaphore(2)
+// Markdown is small; queued behind 10 MB image reads it sat on a spinner for minutes.
+private val docDownloads = Semaphore(2)
+private const val LOAD_TIMEOUT_MS = 60_000L
 
 /** Pending, null (missing / failed; never cached) or the loaded value. */
 @Composable
-private fun rememberLoaded(key: String, load: suspend () -> Any?): Any? {
+private fun rememberLoaded(key: String, permits: Semaphore = downloads, load: suspend () -> Any?): Any? {
     val state = produceState<Any?>(fileCache.get(key) ?: Pending, key) {
         if (value === Pending) {
-            val r = downloads.withPermit { withContext(Dispatchers.Default) { load() } }
+            val r = permits.withPermit { withTimeoutOrNull(LOAD_TIMEOUT_MS) { withContext(Dispatchers.Default) { load() } } }
             if (r != null) fileCache.put(key, r)
             value = r
         }
@@ -113,7 +118,8 @@ private fun decodeFull(bytes: ByteArray?) = decode(bytes) { w, h, s ->
     maxOf(w, h) / s <= 4096 && w.toLong() * h / (s.toLong() * s) <= 16_000_000L
 }
 
-private fun fileName(path: String) = path.substringAfterLast('/')
+private fun fileName(path: String) =
+    if (path.startsWith(CHAT_IMAGE_PREFIX)) path.substringAfter('|').substringAfterLast('/').ifEmpty { "圖片" } else path.substringAfterLast('/')
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -155,15 +161,15 @@ fun ChatFileStrip(
         }
     }
     docs.forEach { path ->
-        val r = rememberLoaded("$surfaceId|$rowKey|$path") { actions.readFile(path)?.toString(Charsets.UTF_8) }
-        if (r == null) return@forEach
+        val r = rememberLoaded("$surfaceId|$rowKey|$path", docDownloads) { actions.readFile(path)?.toString(Charsets.UTF_8) }
+        // Shown only once read: a file that is missing or denied never gets a card.
+        if (r !is String) return@forEach
         val shape = RoundedCornerShape(12.dp)
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().heightIn(min = 72.dp)
                 .clip(shape).background(ChatColors.card).border(1.dp, ChatColors.line, shape)
                 .combinedClickable(
-                    enabled = r is String,
-                    onClick = { onOpen(ChatPreview.Markdown(path, r as String)) },
+                    onClick = { onOpen(ChatPreview.Markdown(path, r)) },
                     onLongClick = { copyText(context, path) },
                 )
                 .padding(start = 12.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
@@ -171,21 +177,17 @@ fun ChatFileStrip(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MdBadge()
-            if (r is String) {
-                val (title, summary) = remember(r) { markdownPreview(r) }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        title ?: fileName(path), color = ChatColors.ink, fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(summary, color = ChatColors.muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.chat_preview), color = ChatColors.clayText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = ChatColors.clayText, modifier = Modifier.size(16.dp))
-                }
-            } else {
-                Box(Modifier.weight(1f).semantics { contentDescription = context.getString(R.string.chat_loading) }) { Spinner(20) }
+            val (title, summary) = remember(r) { markdownPreview(r) }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title ?: fileName(path), color = ChatColors.ink, fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(summary, color = ChatColors.muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.chat_preview), color = ChatColors.clayText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = ChatColors.clayText, modifier = Modifier.size(16.dp))
             }
         }
     }

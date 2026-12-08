@@ -42,7 +42,8 @@ private data class HistoryResult(
     val reset: Boolean = false,
 )
 
-private class Pend(val text: String, val textless: Boolean)
+/** A sent prompt not yet seen in the transcript. [sawUser]: a later user message arrived that did not match. */
+private class Pend(val text: String, var sawUser: Boolean = false)
 
 /** Everything remembered per surface; the UI only ever sees the current one. */
 private class SurfaceChat {
@@ -65,6 +66,8 @@ private const val UPLOAD_CHUNK = 1_048_576
 private const val UPLOAD_LIMIT = 20L * 1_048_576
 private const val MAX_ITEMS = 5_000
 private const val READ_CHUNK = 512 * 1024
+/** A pending prompt the transcript never echoes recognizably is dropped after this. */
+private const val PENDING_TIMEOUT_MS = 5 * 60_000L
 
 private fun readFully(input: InputStream, buf: ByteArray): Int {
     var n = 0
@@ -126,6 +129,7 @@ class ChatController(
         val needs = status == SurfaceAgentStatus.NEEDS_INPUT
         if (s != null) {
             if (!needs) clearPrompt(s) else if (changed || !wasNeeds) { s.awaiting = true; s.prompt = null }
+            prunePending(s)
             refreshRows(s)
         }
         if (!active || changed || !wasActive) { loadJob?.cancel(); loadJob = null }
@@ -168,8 +172,6 @@ class ChatController(
         }
     }
 
-    private fun squash(s: String) = s.trim().replace(Regex("\\s+"), " ")
-
     private fun applyHistory(sid: String, r: HistoryResult) {
         val s = chatOf(sid)
         val sameSession = r.sessionId == s.sessionId
@@ -177,6 +179,7 @@ class ChatController(
         val fresh = if (r.reset && !sameSession) r.items else r.items.filter { it.id !in oldIds }
         s.items = mergeChatItems(s.items, r.items, r.reset).takeLast(MAX_ITEMS)
         s.pending = if (r.reset && !sameSession) emptyList() else dropMatched(s.pending, fresh)
+        prunePending(s)
         s.sessionId = r.sessionId
         s.hasSession = r.sessionId != null
         s.cursor = r.cursor
@@ -185,14 +188,19 @@ class ChatController(
         if (sid == cur) publish()
     }
 
+    // Fresh items are new since the last read, so they all arrived after any pending send.
     private fun dropMatched(pending: List<Pend>, fresh: List<ChatItem>): List<Pend> {
         val left = pending.toMutableList()
         for (item in fresh.filter { it.kind == "user" }) {
-            val text = squash(item.text.orEmpty())
-            val hit = left.indexOfFirst { if (it.textless) true else text.contains(squash(it.text).take(40)) }
-            if (hit >= 0) left.removeAt(hit)
+            val hit = left.indexOfFirst { promptMatches(it.text, item.text.orEmpty()) }
+            if (hit >= 0) left.removeAt(hit) else left.forEach { it.sawUser = true }
         }
         return left
+    }
+
+    /** Once the agent is idle again after a newer user message, an unmatched prompt was consumed anyway. */
+    private fun prunePending(s: SurfaceChat) {
+        if (status == SurfaceAgentStatus.IDLE) s.pending = s.pending.filterNot { it.sawUser }
     }
 
     private fun refreshRows(s: SurfaceChat) {
@@ -337,8 +345,17 @@ class ChatController(
         val sentIds = sent.mapTo(HashSet()) { it.id }
         s.attachments = s.attachments.filterNot { it.id in sentIds }
         if (enterFailed) return fail("文字已送到終端，但沒有按到 Enter，請到終端確認")
-        s.pending = s.pending + Pend(message, draft.isBlank())
+        val pend = Pend(message)
+        s.pending = s.pending + pend
         refreshRows(s)
+        scope.launch {
+            delay(PENDING_TIMEOUT_MS)
+            if (pend in s.pending) {
+                s.pending = s.pending - pend
+                refreshRows(s)
+                if (sid == cur) publish()
+            }
+        }
     }
 
     override fun attach(name: String, uri: Uri) {
@@ -405,13 +422,20 @@ class ChatController(
     }
 
     override suspend fun readFile(path: String): ByteArray? {
+        if (!path.startsWith(CHAT_IMAGE_PREFIX)) return readChunks("file.read", "path", path)
+        val (ref, file) = path.removePrefix(CHAT_IMAGE_PREFIX).split('|', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+        // The original file is cheaper to fetch than base64 inside a transcript line, but may be gone.
+        return file.takeIf { it.isNotEmpty() }?.let { readChunks("file.read", "path", it) } ?: readChunks("chat.image", "ref", ref)
+    }
+
+    private suspend fun readChunks(method: String, key: String, value: String): ByteArray? {
         val sid = cur ?: return null
         return try {
             val out = ByteArrayOutputStream()
             var size = -1L
             while (true) {
-                val r = callRpc("file.read", buildJsonObject {
-                    put("surface_id", sid); put("path", path); put("offset", out.size()); put("length", READ_CHUNK)
+                val r = callRpc(method, buildJsonObject {
+                    put("surface_id", sid); put(key, value); put("offset", out.size()); put("length", READ_CHUNK)
                 }, 30_000).jsonObject
                 val sz = r["size"]?.jsonPrimitive?.longOrNull ?: return null
                 if (size >= 0 && sz != size) return null

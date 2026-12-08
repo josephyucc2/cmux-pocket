@@ -111,6 +111,44 @@ class ChatLogicTest {
         assertEquals(listOf("a.png"), d("**a.png**"))
     }
 
+    @Test fun detectsWrappedMarkdownPaths() {
+        assertEquals(listOf("docs/plan.md"), d("見 [計畫](docs/plan.md)。"))
+        assertEquals(listOf("docs/plan.md"), d("[plan](docs/plan.md#step-2) and [p](docs/plan.md \"Plan\")"))
+        assertEquals(listOf("my notes.md"), d("[n](<my notes.md>)"))
+        assertEquals(listOf("/w/STATUS.md"), d("已改成完成（`/w/STATUS.md`）。"))
+        assertEquals(listOf("STATUS.md"), d("work_dir 降到 18G，STATUS.md 已改成完成。"))
+        assertEquals(listOf("a/b.md"), d("(see a/b.md) 「c/d.txt」"))
+        assertEquals(listOf("x.md", "y.md"), d("【x.md】《y.md》"))
+        assertEquals(listOf("README.md"), d("[GIT:origin/main:README.md]"))
+    }
+
+    @Test fun markdownPreviewTitleFallsBackToNull() {
+        assertEquals("Plan v2", markdownPreview("intro\n\n## **Plan** `v2`\nbody").first)
+        assertNull(markdownPreview("no heading here\n(").first)
+        assertNull(markdownPreview("#\n# ").first)
+    }
+
+    @Test fun promptMatchingIgnoresAttachmentsAndImageTags() {
+        val up = "/Users/me/Library/Caches/cmux-pocket/uploads/20990101/7.jpg"
+        assertTrue(promptMatches("好\n$up", "[Image #1]好"))
+        assertTrue(promptMatches("hello   there", "hello there"))
+        assertTrue(promptMatches(up, "[Image #1]"))
+        assertTrue(promptMatches("long prompt text", "prompt"))
+        assertTrue(!promptMatches("好", "[Image #1]"))
+        assertTrue(!promptMatches("yes", "no"))
+    }
+
+    @Test fun uploadedImagesMoveFromTextToThumbnails() {
+        val up = "/x/cmux-pocket/uploads/20990101/7.jpg"
+        assertEquals("好" to listOf(up), splitUploadImages("好\n$up"))
+        assertEquals("see /x/uploads/a.md" to emptyList<String>(), splitUploadImages("see /x/uploads/a.md"))
+        val items = listOf(ChatItem("u", "user", "好", images = listOf(ChatImageRef("o9:1", "/p/a.png"), ChatImageRef("o9:2"))))
+        val row = buildChatRows(items, SurfaceAgentStatus.IDLE, listOf("hi\n$up"))
+        assertEquals(listOf("chat-image:o9:1|/p/a.png", "chat-image:o9:2|"), (row[0] as ChatRow.User).files)
+        assertEquals(ChatRow.User("pending:0", "hi", true, listOf(up)), row[1])
+        assertTrue(isImagePath("chat-image:o9:2|"))
+    }
+
     @Test fun rejectsNonFiles() {
         assertTrue(d("see https://x.com/a.png and http://y/b.md").isEmpty())
         assertTrue(d("![](https://x.com/a.png)").isEmpty())
