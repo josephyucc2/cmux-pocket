@@ -21,7 +21,13 @@ data class ChatItem(
     val ok: Boolean = true,
     /** Line count of the untruncated tool result. */
     val lines: Int = 0,
+    /** Images pasted into a user prompt. */
+    val images: List<ChatImageRef> = emptyList(),
 )
+
+/** An image inside the transcript ([ref] for `chat.image`) and the file it came from, when known. */
+@Serializable
+data class ChatImageRef(val ref: String, val path: String? = null)
 
 @Serializable
 data class ChatOption(val key: String, val label: String)
@@ -51,7 +57,13 @@ data class ChatTool(
 sealed interface ChatRow {
     val key: String
 
-    data class User(override val key: String, val text: String, val pending: Boolean = false) : ChatRow
+    data class User(
+        override val key: String,
+        val text: String,
+        val pending: Boolean = false,
+        /** Attached images: file paths, or [chatImagePath]s for images inside the transcript. */
+        val files: List<String> = emptyList(),
+    ) : ChatRow
     data class Assistant(override val key: String, val markdown: String, val files: List<String>) : ChatRow
     data class Thinking(override val key: String, val seconds: Int?, val text: String) : ChatRow
     /** One tool, or a merged run of consecutive tools. */

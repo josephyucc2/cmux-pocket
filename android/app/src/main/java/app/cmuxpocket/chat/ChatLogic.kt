@@ -31,7 +31,7 @@ fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: Li
     blocks.forEachIndexed { index, group ->
         val block = group[0]
         if (block.kind == "user" || block.kind == "text") {
-            rows += if (block.kind == "user") ChatRow.User(block.id + "#user", block.text.orEmpty())
+            rows += if (block.kind == "user") userRow(block.id + "#user", block.text.orEmpty(), block.images.map(::chatImagePath))
             else ChatRow.Assistant(block.id + "#text", block.text.orEmpty(), cachedFilePaths(block.text.orEmpty(), 12, 3))
             return@forEachIndexed
         }
@@ -68,9 +68,45 @@ fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: Li
             rows += ChatRow.Tools(key, listOf(tools.last()), emptyList())
         }
     }
-    pending.forEachIndexed { i, text -> rows += ChatRow.User("pending:$i", text, pending = true) }
+    pending.forEachIndexed { i, text -> rows += userRow("pending:$i", text, emptyList(), pending = true) }
     return rows
 }
+
+private fun userRow(key: String, text: String, images: List<String>, pending: Boolean = false): ChatRow.User {
+    val (clean, uploaded) = splitUploadImages(text)
+    return ChatRow.User(key, clean, pending, (uploaded + images).distinct())
+}
+
+// Files the phone attached are sent as their absolute path in the uploads dir.
+private val UPLOAD_PATH_RE = Regex("(?<=^|\\s)/\\S*/uploads/\\S+\\.[A-Za-z0-9]+(?=\\s|$)")
+private val IMAGE_TAG_RE = Regex("\\[Image #\\d+]")
+
+/** Moves uploaded image paths out of a prompt's text: (text without them, the paths). */
+fun splitUploadImages(text: String): Pair<String, List<String>> {
+    val paths = UPLOAD_PATH_RE.findAll(text).map { it.value }.filter(::isImagePath).toList()
+    if (paths.isEmpty()) return text to paths
+    val clean = UPLOAD_PATH_RE.replace(text) { if (isImagePath(it.value)) "" else it.value }
+    return clean.lines().map { it.trimEnd() }.filter { it.isNotEmpty() }.joinToString("\n").trim() to paths
+}
+
+/**
+ * What a sent prompt and its transcript copy share: Claude Code swaps attached image paths for
+ * `[Image #N]` plus an image block, so paths, those tags and all whitespace are dropped.
+ */
+fun normalizePrompt(text: String): String =
+    UPLOAD_PATH_RE.replace(text, "").replace(IMAGE_TAG_RE, "").replace(Regex("\\s+"), "")
+
+fun promptMatches(sent: String, seen: String): Boolean {
+    val a = normalizePrompt(sent)
+    val b = normalizePrompt(seen)
+    if (a.isEmpty()) return true
+    return b.isNotEmpty() && (a.contains(b) || b.contains(a))
+}
+
+const val CHAT_IMAGE_PREFIX = "chat-image:"
+
+/** One string for an image in the transcript: read from [ChatImageRef.path] first, else by ref. */
+fun chatImagePath(img: ChatImageRef) = CHAT_IMAGE_PREFIX + img.ref + "|" + img.path.orEmpty()
 
 private val FILE_EXT = Regex("\\.(png|jpe?g|gif|webp|md)$", RegexOption.IGNORE_CASE)
 private val URL_RE = Regex("[A-Za-z][A-Za-z0-9+.-]*://[^\\s)\\]>\"'`]*")
@@ -89,7 +125,7 @@ private fun acceptPath(raw: String, bare: Boolean): String? {
     return t.takeIf { it.substringAfterLast('/').substringBeforeLast('.').isNotEmpty() }
 }
 
-fun isImagePath(path: String) = Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(path)
+fun isImagePath(path: String) = path.startsWith(CHAT_IMAGE_PREFIX) || Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(path)
 fun isMarkdownPath(path: String) = path.endsWith(".md", ignoreCase = true)
 
 // Rows are rebuilt on every update while Claude works; rescanning the whole history would stall the UI.
@@ -101,12 +137,19 @@ private fun cachedFilePaths(text: String, maxImages: Int, maxDocs: Int): List<St
     pathCache.getOrPut(maxImages to text) { detectFilePaths(text, maxImages, maxDocs) }
 }
 
+// Markdown link target: `<a b.md>`, `a.md "title"`, `a.md#section` all mean a.md.
+private fun linkTarget(raw: String): String {
+    val t = raw.trim()
+    val bare = if (t.startsWith("<")) t.drop(1).substringBefore('>') else t.replace(Regex("\\s+(\"[^\"]*\"|'[^']*')$"), "")
+    return bare.substringBefore('#')
+}
+
 fun detectFilePaths(text: String, maxImages: Int, maxDocs: Int): List<String> {
     val clean = URL_RE.replace(text) { " ".repeat(it.value.length) }
     val found = mutableListOf<Pair<Int, String>>()
     val rest = StringBuilder(clean)
     for (m in QUOTED_RE.findAll(clean)) {
-        val content = (1..4).firstNotNullOf { m.groups[it]?.value }
+        val content = m.groups[4]?.value?.let(::linkTarget) ?: (1..3).firstNotNullOf { m.groups[it]?.value }
         val path = acceptPath(content, bare = false) ?: continue
         found += m.range.first to path
         for (i in m.range) rest.setCharAt(i, ' ')
@@ -158,11 +201,12 @@ fun markdownPreview(text: String): Pair<String?, String> {
         if (inCode) continue
         val heading = Regex("^#{1,6}\\s+(.+)$").find(trimmed)
         if (heading != null) {
-            if (title == null) { title = heading.groupValues[1].trim().trimEnd('#').trim(); continue }
+            if (title == null) { title = stripMarkdown(heading.groupValues[1].trim().trimEnd('#')).ifEmpty { null }; continue }
             if (para.isNotEmpty()) break
             continue
         }
-        if (trimmed.isEmpty()) { if (para.isNotEmpty()) break else continue }
+        // Keep scanning past an intro paragraph until a heading supplies the title.
+        if (trimmed.isEmpty()) { if (para.isNotEmpty() && title != null) break else continue }
         para += stripMarkdown(trimmed)
     }
     return title to para.joinToString(" ").take(120)

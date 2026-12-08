@@ -96,7 +96,7 @@ pub async fn dispatch_rpc<'a>(
             viewport::dispatch(&ctx, &id_val, &params).await
         }
 
-        "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer" | "file.read"
+        "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer" | "file.read" | "chat.image"
         | "file.upload" => chat::dispatch(&ctx, &id_val, method, &params).await,
 
         _ => send_unknown_method(&ctx, &id_val, method).await,

@@ -193,7 +193,10 @@ private fun MessageList(
         items(reversed, key = { it.key }) { row ->
             // One root per item: reverseLayout would also flip the order of sibling children.
             Column { when (row) {
-                is ChatRow.User -> UserBubble(row)
+                is ChatRow.User -> {
+                    UserBubble(row)
+                    ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
+                }
                 is ChatRow.Assistant -> {
                     MarkdownText(row.markdown, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
@@ -215,7 +218,8 @@ private fun UserBubble(row: ChatRow.User) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         Spacer(Modifier.weight(0.18f))
         Column(Modifier.weight(0.82f), horizontalAlignment = Alignment.End) {
-            Box(
+            // An image-only prompt has no text; its thumbnails follow below.
+            if (row.text.isNotBlank()) Box(
                 Modifier.alpha(if (row.pending) 0.6f else 1f)
                     .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)).background(ChatColors.bubble)
                     .combinedClickable(onClick = {}, onLongClick = { copyText(context, row.text) })

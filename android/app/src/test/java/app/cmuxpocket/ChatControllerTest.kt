@@ -350,6 +350,63 @@ class ChatControllerTest {
         assertNull(f.controller.readFile("/x.png"))
     }
 
+    private fun Fixture.sendWithImage(text: String) {
+        controller.setDraft(text)
+        controller.send()
+    }
+
+    @Test fun pendingClearsWhenTranscriptSwapsPathForImageTag() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        f.sendWithImage("好\n/Users/me/Library/Caches/cmux-pocket/uploads/20990101/1.jpg")
+        settle()
+        assertTrue((f.controller.state.value.rows.last() as ChatRow.User).pending)
+        f.updates.emit(history("a", userItem("u1", "[Image #1]好"), reset = false))
+        runCurrent()
+        assertEquals(listOf(false), f.controller.state.value.rows.map { (it as ChatRow.User).pending })
+    }
+
+    @Test fun unmatchedPendingClearsOnIdleAfterNewerUserMessage() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        f.sendWithImage("first")
+        settle()
+        f.updates.emit(history("a", userItem("u1", "[Pasted text #1 +3 lines]"), reset = false))
+        runCurrent()
+        assertTrue(f.controller.state.value.rows.any { (it as ChatRow.User).pending })
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        assertTrue(f.controller.state.value.rows.none { (it as ChatRow.User).pending })
+    }
+
+    @Test fun unmatchedPendingClearsAfterFiveMinutes() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        f.sendWithImage("never echoed")
+        settle()
+        advanceTimeBy(4 * 60_000L); runCurrent()
+        assertTrue(f.controller.state.value.rows.any { (it as ChatRow.User).pending })
+        advanceTimeBy(61_000L); runCurrent()
+        assertTrue(f.controller.state.value.rows.isEmpty())
+    }
+
+    @Test fun chatImageRefsReadByRefWhenTheFileIsGone() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
+        settle()
+        f.handlers["file.read"] = { error("denied") }
+        f.handlers["chat.image"] = { p ->
+            assertEquals("o5:1", p["ref"]!!.jsonPrimitive.content)
+            buildJsonObject { put("size", 3); put("data_base64", Base64.getEncoder().encodeToString("abc".toByteArray())) }
+        }
+        assertEquals("abc", f.controller.readFile("chat-image:o5:1|/gone.png")!!.decodeToString())
+        assertEquals(1, f.count("file.read"))
+        assertEquals("abc", f.controller.readFile("chat-image:o5:1|")!!.decodeToString())
+        assertEquals(1, f.count("file.read"))
+    }
+
     @Test fun sessionChangeClearsPending() = runTest {
         val f = Fixture(this); f.standard()
         f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
