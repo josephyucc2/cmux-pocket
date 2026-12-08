@@ -42,6 +42,7 @@ private data class HistoryResult(
     val reset: Boolean = false,
     val model: String? = null,
     val effort: String? = null,
+    @SerialName("default_model") val defaultModel: String? = null,
 )
 
 /**
@@ -68,6 +69,11 @@ private class SurfaceChat {
     var answering = false
     var model: String? = null
     var effort: String? = null
+    /** settings.json "model" of the account (may carry [1m]); transcript ids never do. */
+    var defaultModel: String? = null
+    // One lock per surface: a long MCP reconnect on one must not block the others.
+    val inputMutex = Mutex()
+    var stopping = false
     var modelBusy = false
     var modelError: String? = null
     var modelApplied = 0
@@ -107,7 +113,6 @@ class ChatController(
 ) : ChatActions {
     private val json = Json { ignoreUnknownKeys = true }
     private val surfaces = HashMap<String, SurfaceChat>()
-    private val inputMutex = Mutex()
     private val uploadJobs = HashMap<String, Job>()
     private var cur: String? = null
     private var status = SurfaceAgentStatus.UNKNOWN
@@ -198,8 +203,9 @@ class ChatController(
         s.items = mergeChatItems(s.items, r.items, r.reset).takeLast(MAX_ITEMS)
         s.pending = if (r.reset && !sameSession) emptyList() else dropMatched(s.pending, fresh)
         prunePending(s)
-        if (!sameSession) { s.model = null; s.effort = null; s.mode = null; s.unsupportedModes = emptySet() }
+        if (!sameSession) { s.model = null; s.effort = null; s.defaultModel = null; s.mode = null; s.unsupportedModes = emptySet() }
         if (r.model != null) { s.model = r.model; s.effort = r.effort }
+        if (r.defaultModel != null) s.defaultModel = r.defaultModel
         s.sessionId = r.sessionId
         s.hasSession = r.sessionId != null
         s.cursor = r.cursor
@@ -235,7 +241,7 @@ class ChatController(
             awaitingChoice = s.awaiting, prompt = s.prompt, answering = s.answering, draft = s.draft,
             attachments = s.attachments, sending = s.sending, error = error,
             canSendNow = canSendNow(status, s.awaiting, s.pending.map { it.queued }), sendingNow = s.sendingNow,
-            model = s.model, effort = s.effort, mode = s.mode, unsupportedModes = s.unsupportedModes,
+            model = s.model, effort = s.effort, defaultModel = s.defaultModel, slashBusy = s.modelBusy || s.mcp.busy, mode = s.mode, unsupportedModes = s.unsupportedModes,
             modelBusy = s.modelBusy, modelError = s.modelError, modelApplied = s.modelApplied, mcp = s.mcp,
         )
     }
@@ -280,7 +286,7 @@ class ChatController(
         val promptId = s.prompt?.promptId
         publish()
         scope.launch {
-            inputMutex.withLock {
+            chatOf(sid).inputMutex.withLock {
                 try {
                     callRpc("chat.answer", buildJsonObject {
                         put("surface_id", sid); put("key", option.key); if (promptId != null) put("prompt_id", promptId)
@@ -299,7 +305,7 @@ class ChatController(
     override fun refreshMode() {
         val sid = cur ?: return
         scope.launch {
-            inputMutex.withLock {
+            chatOf(sid).inputMutex.withLock {
                 chatOf(sid).mode = try {
                     callRpc("chat.mode.get", buildJsonObject { put("surface_id", sid) }, 5_000).jsonObject["mode"]?.jsonPrimitive?.contentOrNull
                 } catch (e: CancellationException) {
@@ -317,7 +323,7 @@ class ChatController(
         val s = chatOf(sid)
         if (s.mode == mode.wire) return
         scope.launch {
-            inputMutex.withLock {
+            chatOf(sid).inputMutex.withLock {
                 try {
                     callRpc("chat.mode.set", buildJsonObject { put("surface_id", sid); put("mode", mode.wire) }, 20_000)
                     s.mode = mode.wire
@@ -345,13 +351,13 @@ class ChatController(
         publish()
         scope.launch {
             try {
-                inputMutex.withLock {
+                chatOf(sid).inputMutex.withLock {
                     try {
                         val r = callRpc("chat.model.set", buildJsonObject {
                             put("surface_id", sid); if (model != null) put("model", model); if (effort != null) put("effort", effort)
-                        }, 45_000).jsonObject
+                        }, 45_000).jsonObject // Gateway cap + 15 s (slash.rs timeouts)
                         val (m, eff) = modelSetResult(r, effort)
-                        if (m != null) s.model = m
+                        if (m != null) { s.model = m; model?.let { s.defaultModel = it } }
                         if (eff != null) s.effort = eff
                         s.modelApplied++
                     } catch (e: CancellationException) {
@@ -381,9 +387,9 @@ class ChatController(
         scope.launch {
             try {
                 val lines = names.map { name ->
-                    inputMutex.withLock {
+                    chatOf(sid).inputMutex.withLock {
                         try {
-                            callRpc("chat.mcp.reconnect", buildJsonObject { put("surface_id", sid); put("name", name) }, 45_000)
+                            callRpc("chat.mcp.reconnect", buildJsonObject { put("surface_id", sid); put("name", name) }, 55_000)
                                 .jsonObject["message"]?.jsonPrimitive?.contentOrNull ?: name
                         } catch (e: CancellationException) {
                             throw e
@@ -392,9 +398,9 @@ class ChatController(
                         }
                     }
                 }
-                val list = inputMutex.withLock {
+                val list = chatOf(sid).inputMutex.withLock {
                     try {
-                        Result.success(parseMcpServers(callRpc("chat.mcp.list", buildJsonObject { put("surface_id", sid) }, 20_000).jsonObject))
+                        Result.success(parseMcpServers(callRpc("chat.mcp.list", buildJsonObject { put("surface_id", sid) }, 25_000).jsonObject))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -412,9 +418,17 @@ class ChatController(
 
     override fun stop() {
         val sid = cur ?: return
+        val s = chatOf(sid)
+        // One Esc per tap run: queued extras would hit the terminal together once the lock frees.
+        if (s.stopping) return
+        s.stopping = true
         scope.launch {
-            inputMutex.withLock {
-                try { sendInput(sid, "\u001b", "key") } catch (e: CancellationException) { throw e } catch (e: Exception) { fail("停止失敗") }
+            try {
+                s.inputMutex.withLock {
+                    try { sendInput(sid, "\u001b", "key") } catch (e: CancellationException) { throw e } catch (e: Exception) { fail("停止失敗") }
+                }
+            } finally {
+                s.stopping = false
             }
         }
     }
@@ -436,7 +450,7 @@ class ChatController(
         publish()
         scope.launch {
             try {
-                inputMutex.withLock { deliver(sid, s, draft, sent, message) }
+                chatOf(sid).inputMutex.withLock { deliver(sid, s, draft, sent, message) }
             } finally {
                 s.sending = false
                 publish()
@@ -454,7 +468,7 @@ class ChatController(
         publish()
         scope.launch {
             try {
-                val pressed = inputMutex.withLock { pressSendNow(sid, s, waiting) }
+                val pressed = chatOf(sid).inputMutex.withLock { pressSendNow(sid, s, waiting) }
                 if (!pressed) return@launch
                 var left = SEND_NOW_TIMEOUT_MS
                 while (left > 0 && s.pending.any { it in waiting }) { delay(250); left -= 250 }

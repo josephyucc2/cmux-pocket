@@ -170,6 +170,9 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
     )
 
     Column(modifier) {
+        if (state.slashBusy) {
+            Text(stringResource(R.string.chat_slash_busy), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(start = 30.dp, end = 30.dp, bottom = 6.dp))
+        }
         if (working && field.text.isNotBlank()) {
             Text(stringResource(R.string.chat_queue_hint), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(start = 30.dp, end = 30.dp, bottom = 6.dp))
         }

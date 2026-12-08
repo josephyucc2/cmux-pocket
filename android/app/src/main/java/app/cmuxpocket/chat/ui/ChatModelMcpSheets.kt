@@ -54,7 +54,7 @@ private fun PillButton(@StringRes label: Int, enabled: Boolean, modifier: Modifi
 /** Opens from the model capsule in the composer. The call runs in the controller: closing the sheet does not stop it. */
 @Composable
 internal fun ChatModelSheet(state: ChatUiState, actions: ChatActions, onDismiss: () -> Unit) {
-    val current = modelAlias(state.model)
+    val current = currentModelOption(state.model, state.defaultModel)
     var model by remember { mutableStateOf(current) }
     var effort by remember { mutableStateOf(state.effort?.takeIf { e -> EFFORT_NAMES.any { it.first == e } }) }
     // The modelApplied count when this sheet's apply was sent; null before that.
@@ -64,7 +64,7 @@ internal fun ChatModelSheet(state: ChatUiState, actions: ChatActions, onDismiss:
         LaunchedEffect(state.modelApplied) { if (sentAt?.let { state.modelApplied > it } == true) close() }
         SheetHeader(ChatIcons.Close, stringResource(R.string.chat_close), stringResource(R.string.chat_model_title), null) { close() }
         Column(Modifier.clip(RoundedCornerShape(16.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            modelOptions(current).forEach { alias ->
+            MODEL_OPTIONS.forEach { alias ->
                 val on = alias == model
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).background(ChatColors.composer)
@@ -75,6 +75,9 @@ internal fun ChatModelSheet(state: ChatUiState, actions: ChatActions, onDismiss:
                     if (on) Icon(ChatIcons.Check, null, tint = ChatColors.blue, modifier = Modifier.size(20.dp))
                 }
             }
+        }
+        if (current == null && modelAlias(state.model)?.removeSuffix("[1m]") in listOf("opus", "sonnet")) {
+            Text(stringResource(R.string.chat_model_1m_unknown), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ChatColors.composer).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

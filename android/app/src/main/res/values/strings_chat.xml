@@ -72,6 +72,8 @@
     <string name="chat_copy_path">複製路徑</string>
     <string name="chat_loading">載入中</string>
     <string name="chat_image_description">圖片 %1$s</string>
+    <string name="chat_slash_busy">等待模型 / MCP 操作完成</string>
+    <string name="chat_model_1m_unknown">讀不到是否為 1M context，請選一個</string>
     <string name="chat_model_placeholder">模型</string>
     <string name="chat_model_title">模型與強度</string>
     <string name="chat_model_apply">套用</string>

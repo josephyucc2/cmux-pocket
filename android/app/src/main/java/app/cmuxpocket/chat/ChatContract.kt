@@ -112,6 +112,10 @@ data class ChatUiState(
     /** Counts successful `chat.model.set`s, so an open sheet knows its apply went through. */
     val modelApplied: Int = 0,
     val mcp: McpPanel = McpPanel(),
+    /** The account's default model setting (e.g. `opus[1m]`); null = unknown. */
+    val defaultModel: String? = null,
+    /** A model or MCP call holds the input lock: sends and stops wait for it. */
+    val slashBusy: Boolean = false,
     /** One-shot message for a toast; clear with [ChatActions.consumeError]. */
     val error: String? = null,
 ) {
