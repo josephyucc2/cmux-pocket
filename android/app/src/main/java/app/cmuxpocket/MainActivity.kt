@@ -181,10 +181,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStart() {
+        // Before super: its ON_START observer reconnects, and the backoff depends on being in the foreground.
+        viewModel.setChatForeground(true)
         super.onStart()
         // Every return, not once: the system stops the service after its background time limit.
         ContextCompat.startForegroundService(this, Intent(this, ConnectionKeepAliveService::class.java))
-        viewModel.setChatForeground(true)
         refreshForegroundMode()
     }
 
@@ -245,7 +246,8 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPictureInPicture = isInPictureInPictureMode
         refreshForegroundMode()
-        if (recoverConnection) viewModel.onAppForegrounded()
+        // Dismissing the floating window also ends picture-in-picture, but the activity is already stopped.
+        if (recoverConnection && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) viewModel.onAppForegrounded()
     }
 
     private fun syncFloatingWindowSettings() {

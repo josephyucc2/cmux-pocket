@@ -19,6 +19,11 @@ class ReconnectPolicyTest {
     }
 
     @Test
+    fun backgroundRetriesAreFiveMinutesApart() {
+        for (attempt in listOf(0, 3, 99)) assertEquals(300_000L, ReconnectPolicy.delayMillis(attempt, foreground = false))
+    }
+
+    @Test
     fun rejectsNegativeAttempt() {
         assertThrows(IllegalArgumentException::class.java) {
             ReconnectPolicy.delayMillis(-1)

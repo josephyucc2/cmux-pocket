@@ -165,6 +165,7 @@ class TerminalViewModel : ViewModel() {
 
     private var lastConnectionTarget: ConnectionTarget? = null
     private var reconnectJob: Job? = null
+    private var watchdogJob: Job? = null
     private var reconnectAttempt = 0
     private val _reconnect = MutableStateFlow<ReconnectState?>(null)
     val reconnect: StateFlow<ReconnectState?> = _reconnect.asStateFlow()
@@ -326,7 +327,7 @@ class TerminalViewModel : ViewModel() {
 
         // 2. Watch connection status & advance lifecycle phases
         viewModelScope.launch {
-            wsClient.statusFlow.collect { status ->
+            wsClient.connectionEvents.collect { (_, status) ->
                 when (status) {
                     ConnectionStatus.CONNECTING -> {
                         _connectionReadiness.value = _connectionReadiness.value.copy(
@@ -492,6 +493,12 @@ class TerminalViewModel : ViewModel() {
             val url = ConnectionEndpoint.websocketUrl(target.host, target.port)
             _statusMessage.value = "Connecting to gateway..."
             wsClient.connect(url, target.token)
+            // Last resort for an attempt whose outcome never arrives; a retry already pending is left alone.
+            watchdogJob?.cancel()
+            watchdogJob = viewModelScope.launch {
+                delay(CONNECT_WATCHDOG_MS)
+                if (wsClient.statusFlow.value != ConnectionStatus.CONNECTED) scheduleReconnect()
+            }
         } catch (e: IllegalArgumentException) {
             manualDisconnect = true
             _reconnect.value = null
@@ -509,7 +516,7 @@ class TerminalViewModel : ViewModel() {
         val target = lastConnectionTarget ?: return
         if (manualDisconnect || reconnectJob?.isActive == true) return
         if (authRejected) reconnectAttempt = ReconnectPolicy.slowestAttempt
-        val delayMs = ReconnectPolicy.delayMillis(reconnectAttempt++)
+        val delayMs = ReconnectPolicy.delayMillis(reconnectAttempt++, chatForeground.value)
         _reconnect.value = ReconnectState(System.nanoTime() + delayMs * 1_000_000, authRejected)
         _statusMessage.value = "Disconnected. Retrying in ${delayMs / 1_000}s..."
         reconnectJob = viewModelScope.launch {
@@ -540,7 +547,9 @@ class TerminalViewModel : ViewModel() {
         }
     }
 
+    /** In the background a network change must not wake the radio; returning to the app reconnects. */
     fun onNetworkAction(action: NetworkAction) {
+        if (!chatForeground.value) return
         when (action) {
             NetworkAction.NONE -> Unit
             NetworkAction.PROBE -> onAppForegrounded()
@@ -807,11 +816,17 @@ class TerminalViewModel : ViewModel() {
                         while (generation == connectionGeneration && _workspaces.value.isEmpty()) {
                             delay(CMUX_STOPPED_POLL_MS)
                             chatForeground.first { it }
-                            if (refreshWorkspacesInternal(generation) != null) {
-                                refreshHostStatus()
+                            try {
+                                wsClient.callRpc("mobile.workspace.list", timeoutMillis = 10_000)
                                 break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.d(tag, "cmux still unavailable", e)
                             }
                         }
+                        // The failed handshake may have skipped subscribe / focus / replay / visibility: run all of it.
+                        if (generation == connectionGeneration) subscribeAndBootstrap(generation)
                     } else {
                         _syncPhase.value = AppSyncPhase.DISCONNECTED
                         _statusMessage.value = "Bootstrap failed: ${e.message}"
@@ -1563,6 +1578,7 @@ class TerminalViewModel : ViewModel() {
 
     private companion object {
         const val CMUX_STOPPED_POLL_MS = 5_000L
+        const val CONNECT_WATCHDOG_MS = 15_000L
         const val PHONE_WIDTH_DEBOUNCE_MS = 300L
         const val PHONE_WIDTH_CONFIRM_GRACE_MS = 1_200L
         const val MAC_BASIS_INVALIDATE_NANOS = 700_000_000L

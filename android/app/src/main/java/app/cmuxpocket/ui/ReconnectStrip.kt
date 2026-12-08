@@ -51,13 +51,11 @@ fun ReconnectStrip(state: ReconnectState?, onRetry: () -> Unit, modifier: Modifi
             .widthIn(max = 480.dp)
             .fillMaxWidth()
             .background(ChatColors.composer)
-            .clickable(enabled = retryAt != null, role = Role.Button, onClick = onRetry)
+            .clickable(role = Role.Button, onClick = onRetry)
             .padding(horizontal = 14.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("$lead，重新連線中…$wait", color = ChatColors.amber, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
-        if (retryAt != null) {
-            Text("立即重試", color = ChatColors.clayText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-        }
+        Text("立即重試", color = ChatColors.clayText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
     }
 }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -222,13 +223,36 @@ class ForegroundRecoveryTest {
     @Test
     fun firstSyncAgainstABusyCmuxFillsInLater() {
         var busy = true
-        server.enqueue(gatewaySocket(cmuxBusy = { busy }))
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.enqueue(gatewaySocket(cmuxBusy = { busy }, onRpc = { method, _ -> calls += method }))
         withModel { model ->
             model.awaitReady()
             assertTrue(model.workspaces.value.isEmpty())
+            calls.clear()
             busy = false
             withTimeout(8_000) { model.workspaces.first { it.isNotEmpty() } }
             withTimeout(8_000) { model.connectionReadiness.first { !it.cmuxStopped } }
+            val full = listOf("mobile.events.subscribe", "mobile.surface.focus", "mobile.terminal.replay", "mobile.client.visibility")
+            withTimeout(8_000) { while (!calls.containsAll(full)) delay(20) }
+            assertEquals(1, connections.get())
+        }
+    }
+
+    @Test
+    fun backgroundStillReceivesAgentCompletions() {
+        var socket: WebSocket? = null
+        server.enqueue(gatewaySocket(onOpenSocket = { socket = it }))
+        withModel { model ->
+            model.awaitReady()
+            model.setChatForeground(false)
+            model.onNetworkAction(app.cmuxpocket.ui.NetworkAction.RECONNECT)
+            val got = java.util.concurrent.atomic.AtomicBoolean()
+            val job = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined).launch {
+                model.agentSessionCompletions.first(); got.set(true)
+            }
+            socket!!.send("""{"event":"agent.session.completed","data":{"surface_id":"surf-1","workspace_id":"ws-main"}}""")
+            withTimeout(5_000) { while (!got.get()) delay(20) }
+            job.cancel()
             assertEquals(1, connections.get())
         }
     }
