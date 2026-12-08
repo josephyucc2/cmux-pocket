@@ -228,7 +228,7 @@ fun ChatScreen(
                 Alignment.Center,
             ) { Icon(ChatIcons.Down, stringResource(R.string.chat_to_bottom), tint = ChatColors.ink, modifier = Modifier.size(16.dp)) }
         }
-        if (mcpOpen) ChatMcpSheet(actions) { mcpOpen = false }
+        if (mcpOpen) ChatMcpSheet(state, actions) { mcpOpen = false }
         ChatComposer(state, actions, Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }.navigationBarsPadding())
         preview?.let { ChatPreviewOverlay(it, actions) { preview = null } }
     }

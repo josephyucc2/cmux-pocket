@@ -51,25 +51,27 @@ private fun PillButton(@StringRes label: Int, enabled: Boolean, modifier: Modifi
     ) { Text(stringResource(label), color = if (enabled) ChatColors.bg else ChatColors.ink3, fontSize = 15.sp, fontWeight = FontWeight.Medium) }
 }
 
-/** Opens from the model capsule in the composer. */
+/** Opens from the model capsule in the composer. The call runs in the controller: closing the sheet does not stop it. */
 @Composable
 internal fun ChatModelSheet(state: ChatUiState, actions: ChatActions, onDismiss: () -> Unit) {
-    var model by remember { mutableStateOf(modelAlias(state.model)) }
+    val current = modelAlias(state.model)
+    var model by remember { mutableStateOf(current) }
     var effort by remember { mutableStateOf(state.effort?.takeIf { e -> EFFORT_NAMES.any { it.first == e } }) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    // The modelApplied count when this sheet's apply was sent; null before that.
+    var sentAt by remember { mutableStateOf<Int?>(null) }
+    val busy = state.modelBusy
     Sheet(onDismiss) { close ->
+        LaunchedEffect(state.modelApplied) { if (sentAt?.let { state.modelApplied > it } == true) close() }
         SheetHeader(ChatIcons.Close, stringResource(R.string.chat_close), stringResource(R.string.chat_model_title), null) { close() }
         Column(Modifier.clip(RoundedCornerShape(16.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            MODEL_NAMES.forEach { (alias, name) ->
+            modelOptions(current).forEach { alias ->
                 val on = alias == model
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).background(ChatColors.composer)
                         .selectable(selected = on, enabled = !busy, role = Role.RadioButton) { model = alias }.padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(name, Modifier.weight(1f), color = if (on) ChatColors.blue else ChatColors.ink, fontSize = 16.sp, fontWeight = if (on) FontWeight.Medium else null)
+                    Text(modelOptionLabel(alias), Modifier.weight(1f), color = if (on) ChatColors.blue else ChatColors.ink, fontSize = 16.sp, fontWeight = if (on) FontWeight.Medium else null)
                     if (on) Icon(ChatIcons.Check, null, tint = ChatColors.blue, modifier = Modifier.size(20.dp))
                 }
             }
@@ -86,15 +88,14 @@ internal fun ChatModelSheet(state: ChatUiState, actions: ChatActions, onDismiss:
             }
         }
         Spacer(Modifier.height(14.dp))
-        error?.let { Text(it, color = ChatColors.amber, fontSize = 14.sp, modifier = Modifier.padding(bottom = 10.dp)) }
+        if (sentAt != null && !busy) state.modelError?.let { Text(it, color = ChatColors.amber, fontSize = 14.sp, modifier = Modifier.padding(bottom = 10.dp)) }
+        // Only what changed is sent: re-sending the same model would drop a 1M default or ask to re-read the history.
+        val newModel = model.takeIf { it != current }
+        val newEffort = effort.takeIf { it != state.effort }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PillButton(R.string.chat_model_apply, enabled = !busy && model != null) {
-                busy = true; error = null
-                scope.launch {
-                    val err = actions.setModel(model!!, effort)
-                    busy = false
-                    if (err == null) close() else error = err
-                }
+            PillButton(R.string.chat_model_apply, enabled = !busy && (newModel != null || newEffort != null)) {
+                sentAt = state.modelApplied
+                actions.setModel(newModel, newEffort)
             }
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = ChatColors.blue, trackColor = ChatColors.composerLine, strokeWidth = 2.dp)
         }
@@ -109,36 +110,21 @@ private fun mcpStatus(status: String): Pair<Int, Color> = when (status) {
     else -> R.string.chat_mcp_pending to ChatColors.blue
 }
 
-/** Opens from the ⋮ menu of the chat top bar. */
+/** Opens from the ⋮ menu of the chat top bar; calls run in the controller and land in [ChatUiState.mcp]. */
 @Composable
-internal fun ChatMcpSheet(actions: ChatActions, onDismiss: () -> Unit) {
-    var servers by remember { mutableStateOf<List<McpServer>>(emptyList()) }
-    var busy by remember { mutableStateOf(true) }
-    var message by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    suspend fun reload() {
-        busy = true
-        actions.mcpList().onSuccess { servers = it }.onFailure { servers = emptyList(); message = it.message }
-        busy = false
-    }
-    LaunchedEffect(Unit) { reload() }
-    fun reconnect(names: List<String>) {
-        busy = true; message = null
-        scope.launch {
-            val lines = names.map { actions.mcpReconnect(it).first }
-            reload()
-            message = lines.joinToString("\n")
-        }
-    }
+internal fun ChatMcpSheet(state: ChatUiState, actions: ChatActions, onDismiss: () -> Unit) {
+    val panel = state.mcp
+    val busy = panel.busy
+    LaunchedEffect(Unit) { actions.loadMcp() }
     Sheet(onDismiss) { close ->
         SheetHeader(ChatIcons.Close, stringResource(R.string.chat_close), stringResource(R.string.chat_mcp_title), null) { close() }
-        val failed = servers.filter { it.status == "failed" }.map { it.name }
+        val failed = panel.servers.filter { it.status == "failed" }.map { it.name }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = ChatColors.blue, trackColor = ChatColors.composerLine)
-        if (failed.isNotEmpty()) PillButton(R.string.chat_mcp_reconnect_failed, !busy, Modifier.padding(vertical = 8.dp)) { reconnect(failed) }
-        message?.let { Text(it, color = ChatColors.ink2, fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-        if (!busy && servers.isEmpty() && message == null) Text(stringResource(R.string.chat_mcp_empty), color = ChatColors.ink3, fontSize = 14.sp)
+        if (failed.isNotEmpty()) PillButton(R.string.chat_mcp_reconnect_failed, !busy, Modifier.padding(vertical = 8.dp)) { actions.reconnectMcp(failed) }
+        panel.message?.let { Text(it, color = ChatColors.ink2, fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+        if (!busy && panel.loaded && panel.servers.isEmpty() && panel.message == null) Text(stringResource(R.string.chat_mcp_empty), color = ChatColors.ink3, fontSize = 14.sp)
         Column(Modifier.clip(RoundedCornerShape(16.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            servers.forEach { s ->
+            panel.servers.forEach { s ->
                 val (label, color) = mcpStatus(s.status)
                 Row(Modifier.fillMaxWidth().background(ChatColors.composer).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -149,7 +135,7 @@ internal fun ChatMcpSheet(actions: ChatActions, onDismiss: () -> Unit) {
                         }
                         if (s.detail.isNotEmpty()) Text(s.detail, color = ChatColors.ink3, fontSize = 13.sp)
                     }
-                    if (mcpCanReconnect(s.status)) PillButton(R.string.chat_mcp_reconnect, !busy) { reconnect(listOf(s.name)) }
+                    if (mcpCanReconnect(s.status)) PillButton(R.string.chat_mcp_reconnect, !busy) { actions.reconnectMcp(listOf(s.name)) }
                 }
             }
         }

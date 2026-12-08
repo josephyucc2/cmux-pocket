@@ -68,6 +68,10 @@ private class SurfaceChat {
     var answering = false
     var model: String? = null
     var effort: String? = null
+    var modelBusy = false
+    var modelError: String? = null
+    var modelApplied = 0
+    var mcp = McpPanel()
     var mode: String? = null
     var unsupportedModes: Set<String> = emptySet()
 }
@@ -232,6 +236,7 @@ class ChatController(
             attachments = s.attachments, sending = s.sending, error = error,
             canSendNow = canSendNow(status, s.awaiting, s.pending.map { it.queued }), sendingNow = s.sendingNow,
             model = s.model, effort = s.effort, mode = s.mode, unsupportedModes = s.unsupportedModes,
+            modelBusy = s.modelBusy, modelError = s.modelError, modelApplied = s.modelApplied, mcp = s.mcp,
         )
     }
 
@@ -332,48 +337,75 @@ class ChatController(
 
     private fun gatewayMessage(e: Exception, fallback: String) = rpcError(e).second?.takeIf { it.isNotBlank() } ?: fallback
 
-    override suspend fun setModel(model: String, effort: String?): String? {
-        val sid = cur ?: return "沒有連線"
-        return inputMutex.withLock {
+    override fun setModel(model: String?, effort: String?) {
+        val sid = cur ?: return
+        val s = chatOf(sid)
+        if (s.modelBusy || (model == null && effort == null)) return
+        s.modelBusy = true; s.modelError = null
+        publish()
+        scope.launch {
             try {
-                val r = callRpc("chat.model.set", buildJsonObject {
-                    put("surface_id", sid); put("model", model); if (effort != null) put("effort", effort)
-                }, 45_000).jsonObject
-                val (m, eff) = modelSetResult(r, effort)
-                surfaces[sid]?.let { if (m != null) it.model = m; it.effort = eff }
+                inputMutex.withLock {
+                    try {
+                        val r = callRpc("chat.model.set", buildJsonObject {
+                            put("surface_id", sid); if (model != null) put("model", model); if (effort != null) put("effort", effort)
+                        }, 45_000).jsonObject
+                        val (m, eff) = modelSetResult(r, effort)
+                        if (m != null) s.model = m
+                        if (eff != null) s.effort = eff
+                        s.modelApplied++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        s.modelError = gatewayMessage(e, "切換模型失敗")
+                    }
+                }
+            } finally {
+                s.modelBusy = false
                 publish()
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                gatewayMessage(e, "切換模型失敗")
             }
         }
     }
 
-    override suspend fun mcpList(): Result<List<McpServer>> {
-        val sid = cur ?: return Result.failure(Exception("沒有連線"))
-        return inputMutex.withLock {
-            try {
-                Result.success(parseMcpServers(callRpc("chat.mcp.list", buildJsonObject { put("surface_id", sid) }, 20_000).jsonObject))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(Exception(gatewayMessage(e, "讀取 MCP 伺服器失敗")))
-            }
-        }
-    }
+    override fun loadMcp() = mcpRun(emptyList())
 
-    override suspend fun mcpReconnect(name: String): Pair<String, Boolean> {
-        val sid = cur ?: return "沒有連線" to false
-        return inputMutex.withLock {
+    override fun reconnectMcp(names: List<String>) = mcpRun(names)
+
+    /** Reconnects [names] one by one, then reads the list; one run per surface at a time. */
+    private fun mcpRun(names: List<String>) {
+        val sid = cur ?: return
+        val s = chatOf(sid)
+        if (s.mcp.busy) return
+        s.mcp = s.mcp.copy(busy = true, message = null)
+        publish()
+        scope.launch {
             try {
-                val r = callRpc("chat.mcp.reconnect", buildJsonObject { put("surface_id", sid); put("name", name) }, 45_000).jsonObject
-                (r["message"]?.jsonPrimitive?.contentOrNull ?: name) to true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                gatewayMessage(e, "重新連線失敗：$name") to false
+                val lines = names.map { name ->
+                    inputMutex.withLock {
+                        try {
+                            callRpc("chat.mcp.reconnect", buildJsonObject { put("surface_id", sid); put("name", name) }, 45_000)
+                                .jsonObject["message"]?.jsonPrimitive?.contentOrNull ?: name
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            gatewayMessage(e, "重新連線失敗：$name")
+                        }
+                    }
+                }
+                val list = inputMutex.withLock {
+                    try {
+                        Result.success(parseMcpServers(callRpc("chat.mcp.list", buildJsonObject { put("surface_id", sid) }, 20_000).jsonObject))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(Exception(gatewayMessage(e, "讀取 MCP 伺服器失敗")))
+                    }
+                }
+                val message = (lines + listOfNotNull(list.exceptionOrNull()?.message)).joinToString("\n").ifEmpty { null }
+                s.mcp = McpPanel(loaded = true, servers = list.getOrDefault(emptyList()), message = message)
+            } finally {
+                s.mcp = s.mcp.copy(busy = false)
+                publish()
             }
         }
     }

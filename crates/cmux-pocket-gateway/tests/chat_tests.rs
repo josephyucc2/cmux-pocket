@@ -339,7 +339,8 @@ async fn mode_set_does_not_block_the_connection_and_runs_once_per_surface() {
     let port = start(backend.clone(), dir.join("uploads")).await;
     let (mut ws, _) = connect(port).await;
     // No Shift+Tab screens: the first request waits about 2 s for a mode change that never comes.
-    for id in ["slow", "second", "other"] {
+    // "third" proves the refused "second" did not release the running request's claim.
+    for id in ["slow", "second", "third", "other"] {
         let (method, params) = match id {
             "other" => ("chat.mode.get", json!({"surface_id": BUSY})),
             _ => ("chat.mode.set", json!({"surface_id": BUSY, "mode": "plan"})),
@@ -347,15 +348,17 @@ async fn mode_set_does_not_block_the_connection_and_runs_once_per_surface() {
         ws.send(Message::Text(json!({"id": id, "method": method, "params": params}).to_string())).await.unwrap();
     }
     let mut replies = Vec::new();
-    while replies.len() < 3 {
+    while replies.len() < 4 {
         let v = next_json(&mut ws).await;
         if v["id"].is_string() {
             replies.push(v);
         }
     }
-    assert_eq!(replies[2]["id"], "slow", "the others are answered while it runs: {replies:?}");
-    let second = replies.iter().find(|r| r["id"] == "second").unwrap();
-    assert_eq!(second["error"]["message"], "正在切換中");
+    assert_eq!(replies[3]["id"], "slow", "the others are answered while it runs: {replies:?}");
+    for id in ["second", "third"] {
+        let r = replies.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(r["error"]["message"], "正在切換中", "{id}");
+    }
     assert_eq!(backend.sent_inputs().len(), 1);
 
     // Released afterwards.

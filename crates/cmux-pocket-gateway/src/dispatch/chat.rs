@@ -113,12 +113,11 @@ pub(crate) async fn dispatch(
             // Like chat.mode.set: typing and waiting for Claude must not block this connection.
             tokio::spawn(async move {
                 let arg = |key: &str| params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+                let term = slash::Surface { backend, id: surface_id };
                 let result = match method.as_str() {
-                    "chat.model.set" => {
-                        slash::set_model(&backend, &surface_id, arg("model").unwrap_or(""), arg("effort")).await
-                    }
-                    "chat.mcp.list" => slash::mcp_list(&backend, &surface_id).await,
-                    _ => slash::mcp_reconnect(&backend, &surface_id, arg("name").unwrap_or("")).await,
+                    "chat.model.set" => slash::set_model(&term, arg("model"), arg("effort")).await,
+                    "chat.mcp.list" => slash::mcp_list(&term).await,
+                    _ => slash::mcp_reconnect(&term, arg("name").unwrap_or("")).await,
                 };
                 let reply = match result {
                     Ok(v) => json!({"id": id, "result": v}),

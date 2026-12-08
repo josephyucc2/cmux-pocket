@@ -3,14 +3,18 @@
 //! and read back from the `⎿` line Claude prints under the echoed command.
 //! Only `/mcp` with no argument opens a menu; it is read and closed with Esc.
 
+use async_trait::async_trait;
 use cmux_pocket_cmux::{CmuxBackend, CmuxError, TerminalInputKind};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::{sleep, timeout};
+use tokio::time::{error::Elapsed, sleep, timeout};
 
 use super::menu::{last_input_box, parse_menu, unbox};
-use super::mode::{claim, parse_mode};
+use super::mode::{claim, parse_mode, Switching};
 
 const SCREEN_LINES: usize = 120;
 const READ_INTERVAL: Duration = Duration::from_millis(150);
@@ -20,13 +24,21 @@ const MODEL_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A reconnect waits for the server's handshake (remote servers can be slow).
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(40);
+/// Escs (each waited out) before giving up on getting the input box back.
+const RESTORE_TRIES: usize = 4;
+/// Reads after one Esc: a second Esc at the prompt would open Claude's rewind menu.
+const READS_PER_ESC: usize = 10;
 const ESC: &str = "\x1b";
 const ENTER: &str = "\r";
 const CTRL_C: &str = "\x03";
 
-pub const MODELS: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+/// Aliases `/model` takes; the `[1m]` variants keep the 1M-context default some accounts use.
+pub const MODELS: &[&str] = &["opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]"];
 /// `/effort` options in Claude Code 2.1.339 (every model offered all five).
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// MCP server names each surface's last `chat.mcp.list` showed; reconnect only takes these.
+static KNOWN_SERVERS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
 
 #[derive(Debug)]
 pub enum SlashError {
@@ -44,6 +56,32 @@ impl From<CmuxError> for SlashError {
 
 fn refused(m: impl Into<String>) -> SlashError {
     SlashError::Refused(m.into())
+}
+
+/// The terminal the flows drive; a scripted fake in the tests.
+#[async_trait]
+pub trait Term: Send + Sync {
+    fn id(&self) -> &str;
+    async fn read(&self) -> Result<String, CmuxError>;
+    async fn send(&self, text: &str, kind: TerminalInputKind) -> Result<(), CmuxError>;
+}
+
+pub struct Surface {
+    pub backend: Arc<dyn CmuxBackend>,
+    pub id: String,
+}
+
+#[async_trait]
+impl Term for Surface {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    async fn read(&self) -> Result<String, CmuxError> {
+        self.backend.read_screen_text(&self.id, SCREEN_LINES).await
+    }
+    async fn send(&self, text: &str, kind: TerminalInputKind) -> Result<(), CmuxError> {
+        self.backend.send_input_with_kind(&self.id, text, kind).await
+    }
 }
 
 /// Text in the input box, minus Claude's `Try "…"` placeholder; `None` without an input box.
@@ -107,106 +145,125 @@ pub fn is_switch_confirm(screen: &str) -> bool {
         && tail.iter().any(|l| l.starts_with("❯ 1. Yes, switch to"))
 }
 
-async fn read(backend: &Arc<dyn CmuxBackend>, surface_id: &str) -> Result<String, CmuxError> {
-    backend.read_screen_text(surface_id, SCREEN_LINES).await
+/// One keystroke-driving operation on a claimed surface.
+struct Op<'a> {
+    term: &'a dyn Term,
+    _claim: Switching<'a>,
+    /// Our command sits in the input box, typed but not entered.
+    typed: Mutex<Option<String>>,
+    /// Something was sent: the terminal may need putting back.
+    touched: AtomicBool,
 }
 
-async fn key(backend: &Arc<dyn CmuxBackend>, surface_id: &str, k: &str) -> Result<(), CmuxError> {
-    backend.send_input_with_kind(surface_id, k, TerminalInputKind::Key).await
-}
+impl<'a> Op<'a> {
+    fn start(term: &'a dyn Term) -> Result<Self, SlashError> {
+        let claim = claim(term.id()).ok_or_else(|| refused("正在操作中，稍後再試"))?;
+        Ok(Self { term, _claim: claim, typed: Mutex::new(None), touched: AtomicBool::new(false) })
+    }
 
-/// Types `cmd` into the idle, empty input box and returns the screen after Enter.
-/// Returns the echo count seen before sending, for [command_result].
-async fn type_command(
-    backend: &Arc<dyn CmuxBackend>,
-    surface_id: &str,
-    cmd: &str,
-) -> Result<usize, SlashError> {
-    let screen = read(backend, surface_id).await?;
-    if let Some(why) = not_ready(&screen) {
-        return Err(refused(why));
+    async fn read(&self) -> Result<String, CmuxError> {
+        self.term.read().await
     }
-    let before = echo_count(&screen, cmd);
-    backend.send_input_with_kind(surface_id, cmd, TerminalInputKind::Text).await?;
-    let mut typed = false;
-    for _ in 0..(ECHO_WAIT.as_millis() / READ_INTERVAL.as_millis()) {
-        sleep(READ_INTERVAL).await;
-        if draft(&read(backend, surface_id).await?).as_deref() == Some(cmd) {
-            typed = true;
-            break;
-        }
-    }
-    if !typed {
-        // Our text (or part of it) may sit in the box: clear it rather than leave it for the user.
-        if draft(&read(backend, surface_id).await?).is_some_and(|d| !d.is_empty()) {
-            key(backend, surface_id, CTRL_C).await?;
-        }
-        return Err(refused("輸入框沒有出現指令，沒有送出，請到 Mac 上確認"));
-    }
-    key(backend, surface_id, ENTER).await?;
-    Ok(before)
-}
 
-/// Waits for the reply line of `cmd`; `confirm` answers the model-switch confirmation.
-async fn await_result(
-    backend: &Arc<dyn CmuxBackend>,
-    surface_id: &str,
-    cmd: &str,
-    before: usize,
-    confirm: bool,
-) -> Result<String, SlashError> {
-    let mut confirmed = false;
-    loop {
-        sleep(READ_INTERVAL).await;
-        let screen = read(backend, surface_id).await?;
-        if let Some(out) = command_result(&screen, cmd, before) {
-            return Ok(out);
+    async fn send(&self, text: &str, kind: TerminalInputKind) -> Result<(), CmuxError> {
+        self.touched.store(true, Ordering::SeqCst);
+        self.term.send(text, kind).await
+    }
+
+    async fn key(&self, k: &str) -> Result<(), CmuxError> {
+        self.send(k, TerminalInputKind::Key).await
+    }
+
+    /// Types `cmd` into the idle, empty input box and presses Enter once it shows there.
+    /// Returns the echo count seen before sending, for [command_result].
+    async fn type_command(&self, cmd: &str) -> Result<usize, SlashError> {
+        let screen = self.read().await?;
+        if let Some(why) = not_ready(&screen) {
+            return Err(refused(why));
         }
-        if confirm && is_switch_confirm(&screen) {
-            // It may still show for a read or two after the key; a stuck one ends in the timeout's Esc.
-            if !confirmed {
-                backend.send_input_with_kind(surface_id, "1", TerminalInputKind::Text).await?;
-                confirmed = true;
+        let before = echo_count(&screen, cmd);
+        *self.typed.lock() = Some(cmd.to_string());
+        self.send(cmd, TerminalInputKind::Text).await?;
+        let mut shown = false;
+        for _ in 0..(ECHO_WAIT.as_millis() / READ_INTERVAL.as_millis()) {
+            sleep(READ_INTERVAL).await;
+            if draft(&self.read().await?).as_deref() == Some(cmd) {
+                shown = true;
+                break;
             }
-            continue;
         }
-        // Any other dialog is not ours to answer: back out of it.
-        if parse_menu(&screen).prompt.is_some() || is_switch_confirm(&screen) {
-            key(backend, surface_id, ESC).await?;
-            return Err(refused("出現預期外的選單，已按 Esc 退出，請到 Mac 上確認"));
+        if !shown {
+            return Err(refused("輸入框沒有出現指令，沒有送出，請到 Mac 上確認"));
         }
+        self.key(ENTER).await?;
+        *self.typed.lock() = None;
+        Ok(before)
     }
-}
 
-/// After a timeout or error the terminal may sit in a menu: one Esc if the input box is gone.
-async fn leave_menus(backend: &Arc<dyn CmuxBackend>, surface_id: &str) {
-    if let Ok(screen) = read(backend, surface_id).await {
-        if parse_mode(&screen).is_none() {
-            let _ = key(backend, surface_id, ESC).await;
-        }
-    }
-}
-
-async fn guarded<T>(
-    backend: &Arc<dyn CmuxBackend>,
-    surface_id: &str,
-    limit: Duration,
-    work: impl std::future::Future<Output = Result<T, SlashError>>,
-) -> Result<T, SlashError> {
-    let Some(_claim) = claim(surface_id) else {
-        return Err(refused("正在操作中，稍後再試"));
-    };
-    match timeout(limit, work).await {
-        Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => {
-            if !matches!(e, SlashError::Invalid(_)) {
-                leave_menus(backend, surface_id).await;
+    /// Waits for the reply line of `cmd`; `confirm` answers the model-switch confirmation.
+    async fn await_result(&self, cmd: &str, before: usize, confirm: bool) -> Result<String, SlashError> {
+        let mut confirmed = false;
+        loop {
+            sleep(READ_INTERVAL).await;
+            let screen = self.read().await?;
+            if let Some(out) = command_result(&screen, cmd, before) {
+                return Ok(out);
             }
-            Err(e)
+            if confirm && is_switch_confirm(&screen) {
+                // It may still show for a read or two after the key; a stuck one ends in the timeout's Esc.
+                if !confirmed {
+                    self.send("1", TerminalInputKind::Text).await?;
+                    confirmed = true;
+                }
+                continue;
+            }
+            // Any other dialog is not ours to answer: back out of it.
+            if parse_menu(&screen).prompt.is_some() || is_switch_confirm(&screen) {
+                self.key(ESC).await?;
+                return Err(refused("出現預期外的選單，已按 Esc 退出，請到 Mac 上確認"));
+            }
         }
-        Err(_) => {
-            leave_menus(backend, surface_id).await;
-            Err(refused("等太久沒有結果，請到 Mac 上確認"))
+    }
+
+    /// Hands the terminal back at the input box: clears our unentered command (only when the box
+    /// holds exactly it, never text typed on the Mac meanwhile) and backs out of menus one Esc at a time.
+    async fn restore(&self) -> bool {
+        if !self.touched.load(Ordering::SeqCst) {
+            return true;
+        }
+        let mut typed = self.typed.lock().take();
+        for _ in 0..RESTORE_TRIES {
+            let Ok(screen) = self.read().await else {
+                sleep(READ_INTERVAL).await;
+                continue;
+            };
+            if parse_mode(&screen).is_some() {
+                if typed.is_some() && draft(&screen) == typed {
+                    typed = None;
+                    let _ = self.key(CTRL_C).await;
+                    sleep(READ_INTERVAL).await;
+                    continue;
+                }
+                return true;
+            }
+            let _ = self.key(ESC).await;
+            for _ in 0..READS_PER_ESC {
+                sleep(READ_INTERVAL).await;
+                if self.read().await.is_ok_and(|s| parse_mode(&s).is_some()) {
+                    break;
+                }
+            }
+        }
+        self.read().await.is_ok_and(|s| parse_mode(&s).is_some())
+    }
+
+    /// Ends the operation: a timeout becomes an error and the terminal is always put back.
+    async fn finish<V>(&self, r: Result<Result<V, SlashError>, Elapsed>) -> Result<V, SlashError> {
+        let r = r.unwrap_or_else(|_| Err(refused("等太久沒有結果，請到 Mac 上確認")));
+        let back = self.restore().await;
+        match r {
+            Ok(_) if !back => Err(refused("終端沒有回到輸入狀態，請到 Mac 上確認")),
+            r => r,
         }
     }
 }
@@ -232,39 +289,48 @@ pub fn parse_effort_reply(reply: &str) -> Option<String> {
     EFFORTS.contains(&level).then(|| level.to_string())
 }
 
-/// `chat.model.set`: switches the model (saved as the default for new sessions) and optionally effort.
-pub async fn set_model(
-    backend: &Arc<dyn CmuxBackend>,
-    surface_id: &str,
-    model: &str,
-    effort: Option<&str>,
-) -> Result<Value, SlashError> {
-    if !MODELS.contains(&model) {
-        return Err(SlashError::Invalid("model must be opus, sonnet, haiku or fable"));
+/// `chat.model.set`: `/model` only when `model` is given (saved as the default for new sessions),
+/// then `/effort` when `effort` is given.
+pub async fn set_model(term: &dyn Term, model: Option<&str>, effort: Option<&str>) -> Result<Value, SlashError> {
+    if model.is_none() && effort.is_none() {
+        return Err(SlashError::Invalid("model or effort is required"));
+    }
+    if model.is_some_and(|m| !MODELS.contains(&m)) {
+        return Err(SlashError::Invalid("model must be opus, sonnet, haiku, fable, opus[1m] or sonnet[1m]"));
     }
     if effort.is_some_and(|e| !EFFORTS.contains(&e)) {
         return Err(SlashError::Invalid("effort must be low, medium, high, xhigh or max"));
     }
-    guarded(backend, surface_id, MODEL_TIMEOUT, async {
-        let cmd = format!("/model {model}");
-        let before = type_command(backend, surface_id, &cmd).await?;
-        let reply = await_result(backend, surface_id, &cmd, before, true).await?;
-        let label = parse_model_reply(&reply).ok_or_else(|| refused(format!("切換模型失敗：{reply}")))?;
+    let op = Op::start(term)?;
+    let r = timeout(MODEL_TIMEOUT, async {
+        let mut set_model = None;
+        if let Some(alias) = model {
+            let cmd = format!("/model {alias}");
+            let before = op.type_command(&cmd).await?;
+            let reply = op.await_result(&cmd, before, true).await?;
+            let label = parse_model_reply(&reply).ok_or_else(|| refused(format!("切換模型失敗：{reply}")))?;
+            let id = model_id(&label) + if alias.ends_with("[1m]") { "[1m]" } else { "" };
+            set_model = Some((id, label));
+        }
         let mut set_effort = None;
         if let Some(level) = effort {
             let cmd = format!("/effort {level}");
-            let before = type_command(backend, surface_id, &cmd).await?;
-            let reply = await_result(backend, surface_id, &cmd, before, false).await?;
+            let before = op.type_command(&cmd).await?;
+            let reply = op.await_result(&cmd, before, false).await?;
+            let done = match &set_model {
+                Some((_, label)) => format!("模型已切到 {label}，但 "),
+                None => String::new(),
+            };
             set_effort = Some(
-                parse_effort_reply(&reply)
-                    .ok_or_else(|| refused(format!("模型已切到 {label}，但 effort 設定失敗：{reply}")))?,
+                parse_effort_reply(&reply).ok_or_else(|| refused(format!("{done}effort 設定失敗：{reply}")))?,
             );
         }
-        Ok(json!({"model": model_id(&label), "label": label, "effort": set_effort}))
+        let (id, label) = set_model.unzip();
+        Ok(json!({"model": id, "label": label, "effort": set_effort}))
     })
-    .await
+    .await;
+    op.finish(r).await
 }
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct McpServer {
     pub name: String,
@@ -306,58 +372,74 @@ pub fn parse_mcp_list(screen: &str) -> Option<Vec<McpServer>> {
 }
 
 /// `chat.mcp.list`: opens `/mcp`, reads the list, closes it with Esc.
-pub async fn mcp_list(backend: &Arc<dyn CmuxBackend>, surface_id: &str) -> Result<Value, SlashError> {
-    guarded(backend, surface_id, MCP_LIST_TIMEOUT, async {
-        type_command(backend, surface_id, "/mcp").await?;
-        let servers = loop {
-            sleep(READ_INTERVAL).await;
-            let screen = read(backend, surface_id).await?;
-            if let Some(list) = parse_mcp_list(&screen) {
-                break list;
-            }
-            if parse_menu(&screen).prompt.is_some() {
-                key(backend, surface_id, ESC).await?;
-                return Err(refused("出現預期外的選單，已按 Esc 退出，請到 Mac 上確認"));
-            }
-        };
-        key(backend, surface_id, ESC).await?;
-        // Hand the terminal back only once the input box is back.
+pub async fn mcp_list(term: &dyn Term) -> Result<Value, SlashError> {
+    let op = Op::start(term)?;
+    let r = timeout(MCP_LIST_TIMEOUT, async {
+        op.type_command("/mcp").await?;
         loop {
             sleep(READ_INTERVAL).await;
-            if parse_mode(&read(backend, surface_id).await?).is_some() {
-                break;
+            let screen = op.read().await?;
+            // The open menu hides the input box; a list above a box is an old one.
+            if parse_mode(&screen).is_none() {
+                if let Some(list) = parse_mcp_list(&screen) {
+                    return Ok(list);
+                }
+            }
+            if parse_menu(&screen).prompt.is_some() {
+                op.key(ESC).await?;
+                return Err(refused("出現預期外的選單，已按 Esc 退出，請到 Mac 上確認"));
             }
         }
-        let rows: Vec<Value> = servers
-            .iter()
-            .map(|s| json!({"name": s.name, "status": s.status, "detail": s.detail}))
-            .collect();
-        Ok(json!({"servers": rows}))
     })
-    .await
+    .await;
+    // Closing the list is [Op::restore]'s Esc.
+    let servers = op.finish(r).await?;
+    let names = servers.iter().map(|s| s.name.clone()).filter(|n| safe_server_name(n)).collect();
+    KNOWN_SERVERS.lock().get_or_insert_with(HashMap::new).insert(term.id().to_string(), names);
+    let rows: Vec<Value> = servers
+        .iter()
+        .map(|s| json!({"name": s.name, "status": s.status, "detail": s.detail}))
+        .collect();
+    Ok(json!({"servers": rows}))
 }
 
-/// `chat.mcp.reconnect`: `/mcp reconnect <name>`, no menu involved.
-pub async fn mcp_reconnect(
-    backend: &Arc<dyn CmuxBackend>,
-    surface_id: &str,
-    name: &str,
-) -> Result<Value, SlashError> {
-    // The name is typed into the terminal: no control characters, no runaway length.
-    if name.trim().is_empty() || name.len() > 200 || name.chars().any(char::is_control) {
+/// Names that are safe to type after `/mcp reconnect `: ASCII letters, digits, `._:@-` and single
+/// inner spaces (claude.ai connectors are named like "claude.ai Claude Docs"). No `\`, no newline.
+pub fn safe_server_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name.trim() == name
+        && !name.contains("  ")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._:@- ".contains(c))
+}
+
+/// `chat.mcp.reconnect`: `/mcp reconnect <name>`, no menu involved. The name must be one the
+/// surface's last `chat.mcp.list` showed.
+pub async fn mcp_reconnect(term: &dyn Term, name: &str) -> Result<Value, SlashError> {
+    if !safe_server_name(name) {
         return Err(SlashError::Invalid("name is not a valid MCP server name"));
     }
-    guarded(backend, surface_id, RECONNECT_TIMEOUT, async {
-        let cmd = format!("/mcp reconnect {}", name.trim());
-        let before = type_command(backend, surface_id, &cmd).await?;
-        let reply = await_result(backend, surface_id, &cmd, before, false).await?;
+    let known = KNOWN_SERVERS
+        .lock()
+        .as_ref()
+        .and_then(|m| m.get(term.id()))
+        .is_some_and(|names| names.iter().any(|n| n == name));
+    if !known {
+        return Err(SlashError::Invalid("name is not in the last MCP server list; list again"));
+    }
+    let op = Op::start(term)?;
+    let r = timeout(RECONNECT_TIMEOUT, async {
+        let cmd = format!("/mcp reconnect {name}");
+        let before = op.type_command(&cmd).await?;
+        let reply = op.await_result(&cmd, before, false).await?;
         if reply.starts_with("Reconnected to ") {
             Ok(json!({"message": reply}))
         } else {
             Err(refused(format!("重新連線失敗：{reply}")))
         }
     })
-    .await
+    .await;
+    op.finish(r).await
 }
 
 #[cfg(test)]
@@ -454,5 +536,267 @@ mod tests {
         let screen = idle("", above);
         assert_eq!(command_result(&screen, "/mcp reconnect e2e-bogus", 0).as_deref(), Some("Couldn't reconnect to e2e-bogus"));
         assert_eq!(command_result(&screen, "/mcp reconnect sssapi-game-status", 0).as_deref(), Some("Reconnected to sssapi-game-status"));
+    }
+
+    /// Claude Code as the flows see it: history above, the input box, or a menu instead of the box.
+    #[derive(Default)]
+    struct Sim {
+        above: String,
+        draft: String,
+        menu: Option<String>,
+        working: bool,
+    }
+
+    impl Sim {
+        fn render(&self) -> String {
+            match &self.menu {
+                Some(menu) => format!("{}\n{menu}", self.above),
+                None if self.working => idle(&self.draft, &self.above)
+                    .replace("(shift+tab to cycle)", "(shift+tab to cycle) · esc to interrupt"),
+                None => idle(&self.draft, &self.above),
+            }
+        }
+        /// Claude ran the command in the box and printed `reply` under its echo.
+        fn reply(&mut self, cmd: &str, reply: &str) {
+            self.above = format!("{}\n❯ {cmd}\n  ⎿  {reply}", self.above);
+            self.draft.clear();
+        }
+    }
+
+    type Script = Box<dyn Fn(&mut Sim, &str) -> bool + Send + Sync>;
+
+    /// A scripted terminal: `script` handles an input first (true = handled), then the defaults
+    /// apply: text types into the box, Ctrl-C clears it, Esc closes a menu.
+    struct Fake {
+        id: String,
+        sim: Mutex<Sim>,
+        sent: Mutex<Vec<String>>,
+        script: Script,
+        fail_enter: bool,
+    }
+
+    impl Fake {
+        fn new(id: &str, sim: Sim, script: impl Fn(&mut Sim, &str) -> bool + Send + Sync + 'static) -> Self {
+            Self { id: id.into(), sim: Mutex::new(sim), sent: Mutex::new(Vec::new()), script: Box::new(script), fail_enter: false }
+        }
+        fn sent(&self) -> Vec<String> {
+            self.sent.lock().clone()
+        }
+        fn at_box(&self) -> bool {
+            parse_mode(&self.sim.lock().render()).is_some()
+        }
+    }
+
+    #[async_trait]
+    impl Term for Fake {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        async fn read(&self) -> Result<String, CmuxError> {
+            Ok(self.sim.lock().render())
+        }
+        async fn send(&self, text: &str, _kind: TerminalInputKind) -> Result<(), CmuxError> {
+            self.sent.lock().push(text.to_string());
+            if self.fail_enter && text == ENTER {
+                return Err(CmuxError::unavailable("send-key failed"));
+            }
+            let mut sim = self.sim.lock();
+            if (self.script)(&mut sim, text) {
+                return Ok(());
+            }
+            match text {
+                CTRL_C => sim.draft.clear(),
+                ESC => sim.menu = None,
+                ENTER => {}
+                t if sim.menu.is_none() => sim.draft.push_str(t),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    fn none(_: &mut Sim, _: &str) -> bool {
+        false
+    }
+
+    const SWITCH: &str = "  Switch model?\n  Your next response will be slower and use more tokens\n  ❯ 1. Yes, switch to Opus 5.5\n    2. No, go back\n  Enter to confirm · Esc to cancel";
+    const PERMISSION: &str = "────────────────────────────────────────────────────────────\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
+
+    fn mcp_menu() -> String {
+        let s = mcp_screen();
+        s[s.find("  MCP servers").unwrap()..].to_string()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_switch_answers_only_the_switch_confirmation_then_sets_effort() {
+        let t = Fake::new("slash-model", Sim::default(), |s, k| match (k, s.draft.as_str(), s.menu.is_some()) {
+            (ENTER, "/model opus", _) => {
+                s.draft.clear();
+                s.menu = Some(SWITCH.into());
+                true
+            }
+            ("1", _, true) => {
+                s.menu = None;
+                s.reply("/model opus", "Set model to Opus 5.5 and saved as your default for new sessions");
+                true
+            }
+            (ENTER, "/effort low", _) => {
+                s.reply("/effort low", "Set effort level to low (saved as your default for new sessions): Quick");
+                true
+            }
+            _ => false,
+        });
+        let r = set_model(&t, Some("opus"), Some("low")).await.unwrap();
+        assert_eq!(r, json!({"model": "claude-opus-5-5", "label": "Opus 5.5", "effort": "low"}));
+        assert_eq!(t.sent(), ["/model opus", ENTER, "1", "/effort low", ENTER]);
+        assert!(t.at_box());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn effort_alone_does_not_touch_the_model_and_1m_is_kept() {
+        let t = Fake::new("slash-effort", Sim::default(), |s, k| {
+            let d = s.draft.clone();
+            match (k, d.as_str()) {
+                (ENTER, "/effort high") => s.reply(&d, "Set effort level to high (saved as your default for new sessions): x"),
+                (ENTER, "/model opus[1m]") => s.reply(&d, "Set model to Opus 5.5 (1M context) and saved as your default for new sessions"),
+                _ => return false,
+            }
+            true
+        });
+        let r = set_model(&t, None, Some("high")).await.unwrap();
+        assert_eq!(r, json!({"model": null, "label": null, "effort": "high"}));
+        assert_eq!(t.sent(), ["/effort high", ENTER]);
+        let r = set_model(&t, Some("opus[1m]"), None).await.unwrap();
+        assert_eq!(r["model"], "claude-opus-5-5[1m]");
+        assert!(matches!(set_model(&t, None, None).await, Err(SlashError::Invalid(_))));
+        assert!(matches!(set_model(&t, Some("opus\n/clear"), None).await, Err(SlashError::Invalid(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_draft_work_or_an_open_menu_sends_no_key() {
+        for (id, sim, want) in [
+            ("slash-draft", Sim { draft: "half a sentence".into(), ..Sim::default() }, "Mac 端輸入框有未送出的文字，先清空再試"),
+            ("slash-busy", Sim { working: true, ..Sim::default() }, "Claude 工作中，完成後再試"),
+            ("slash-menu", Sim { menu: Some(PERMISSION.into()), ..Sim::default() }, "終端現在不是輸入狀態，請到 Mac 上確認"),
+        ] {
+            let t = Fake::new(id, sim, none);
+            match set_model(&t, Some("sonnet"), Some("low")).await {
+                Err(SlashError::Refused(m)) => assert_eq!(m, want, "{id}"),
+                other => panic!("{id}: {other:?}"),
+            }
+            assert!(matches!(mcp_list(&t).await, Err(SlashError::Refused(_))), "{id}");
+            assert!(t.sent().is_empty(), "{id}: {:?}", t.sent());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unexpected_menu_is_escaped_once() {
+        let t = Fake::new("slash-unexpected", Sim::default(), |s, k| {
+            if k == ENTER && s.draft == "/model sonnet" {
+                s.draft.clear();
+                s.menu = Some(PERMISSION.into());
+                return true;
+            }
+            false
+        });
+        match set_model(&t, Some("sonnet"), None).await {
+            Err(SlashError::Refused(m)) => assert!(m.contains("預期外的選單"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(t.sent(), ["/model sonnet", ENTER, ESC]);
+        assert!(t.at_box());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mcp_list_closes_the_menu_and_reconnect_takes_only_listed_safe_names() {
+        let t = Fake::new("slash-mcp", Sim::default(), |s, k| {
+            let d = s.draft.clone();
+            match (k, d.as_str()) {
+                (ENTER, "/mcp") => {
+                    s.draft.clear();
+                    s.menu = Some(mcp_menu());
+                }
+                (ENTER, "/mcp reconnect sssapi-game-status") => s.reply(&d, "Reconnected to sssapi-game-status"),
+                (ENTER, "/mcp reconnect e2e-bogus") => s.reply(&d, "Couldn't reconnect to e2e-bogus"),
+                _ => return false,
+            }
+            true
+        });
+        // Nothing listed yet: even a known-good name is refused.
+        assert!(matches!(mcp_reconnect(&t, "sssapi-game-status").await, Err(SlashError::Invalid(_))));
+        let r = mcp_list(&t).await.unwrap();
+        assert_eq!(r["servers"].as_array().unwrap().len(), 6);
+        assert_eq!(t.sent(), ["/mcp", ENTER, ESC]);
+        assert!(t.at_box());
+
+        assert_eq!(mcp_reconnect(&t, "sssapi-game-status").await.unwrap(), json!({"message": "Reconnected to sssapi-game-status"}));
+        match mcp_reconnect(&t, "e2e-bogus").await {
+            Err(SlashError::Refused(m)) => assert_eq!(m, "重新連線失敗：Couldn't reconnect to e2e-bogus"),
+            other => panic!("{other:?}"),
+        }
+        let sent = t.sent().len();
+        for bad in ["x\n/clear", "x\\n/clear", "sssapi-game-status\n", "nosuch", "a\u{1b}b", " sssapi-game-status", "a/b"] {
+            assert!(matches!(mcp_reconnect(&t, bad).await, Err(SlashError::Invalid(_))), "{bad:?}");
+        }
+        assert_eq!(t.sent().len(), sent, "a refused name sends nothing");
+        assert!(safe_server_name("claude.ai Claude Docs"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_escapes_back_to_the_input_box() {
+        // `/mcp` never shows its list, and the first Esc is swallowed.
+        let escs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = escs.clone();
+        let t = Fake::new("slash-timeout", Sim::default(), move |s, k| match k {
+            ENTER if s.draft == "/mcp" => {
+                s.draft.clear();
+                s.menu = Some("  Loading MCP servers…".into());
+                true
+            }
+            ESC => seen.fetch_add(1, Ordering::SeqCst) == 0,
+            _ => false,
+        });
+        match mcp_list(&t).await {
+            Err(SlashError::Refused(m)) => assert_eq!(m, "等太久沒有結果，請到 Mac 上確認"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(t.sent(), ["/mcp", ENTER, ESC, ESC]);
+        assert!(t.at_box());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unentered_command_is_cleared_but_text_typed_on_the_mac_is_kept() {
+        let mut t = Fake::new("slash-enter-fails", Sim::default(), none);
+        t.fail_enter = true;
+        assert!(matches!(mcp_list(&t).await, Err(SlashError::Backend(_))));
+        assert_eq!(t.sent(), ["/mcp", ENTER, CTRL_C]);
+        assert!(t.sim.lock().draft.is_empty());
+
+        // Someone types on the Mac while our command goes in: the box never holds exactly ours.
+        let t = Fake::new("slash-mixed", Sim::default(), |s, k| {
+            if k == "/mcp" {
+                s.draft.push_str("/mcpx");
+                return true;
+            }
+            false
+        });
+        match mcp_list(&t).await {
+            Err(SlashError::Refused(m)) => assert!(m.contains("沒有出現指令"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(t.sent(), ["/mcp"]);
+        assert_eq!(t.sim.lock().draft, "/mcpx");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claimed_surface_sends_nothing() {
+        let t = Fake::new("slash-claimed", Sim::default(), none);
+        let held = claim("slash-claimed").unwrap();
+        assert!(matches!(set_model(&t, Some("opus"), None).await, Err(SlashError::Refused(_))));
+        // The refused request did not release the running one's claim.
+        assert!(claim("slash-claimed").is_none());
+        drop(held);
+        assert!(t.sent().is_empty());
+        assert!(claim("slash-claimed").is_some());
     }
 }

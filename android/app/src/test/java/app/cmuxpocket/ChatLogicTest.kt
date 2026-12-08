@@ -255,7 +255,12 @@ class ChatLogicTest {
 
     @Test fun modelAliasAndModelSetResult() {
         assertEquals("sonnet", modelAlias("claude-sonnet-5-5"))
-        assertEquals("opus", modelAlias("claude-opus-5-5[1m]"))
+        assertEquals("opus[1m]", modelAlias("claude-opus-5-5[1m]"))
+        assertEquals(listOf("opus", "opus[1m]", "sonnet", "haiku", "fable"), modelOptions("opus[1m]"))
+        assertEquals(MODEL_ALIASES, modelOptions("sonnet"))
+        assertEquals(MODEL_ALIASES, modelOptions(null))
+        assertEquals("Opus（1M）", modelOptionLabel("opus[1m]"))
+        assertEquals("Haiku", modelOptionLabel("haiku"))
         assertNull(modelAlias("gpt"))
         assertNull(modelAlias(null))
         val r = kotlinx.serialization.json.buildJsonObject { put("model", "claude-haiku-5"); put("effort", kotlinx.serialization.json.JsonNull) }
