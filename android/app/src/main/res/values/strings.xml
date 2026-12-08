@@ -33,6 +33,7 @@
     <!-- Contextual action bubble -->
     <string name="bubble_copy_selection">Copy selection</string>
     <string name="bubble_copy_screen">Copy screen</string>
+    <string name="bubble_copy_single_line">Copy as one line</string>
     <string name="bubble_paste">Paste at cursor</string>
     <string name="bubble_interrupt">Send interrupt (Ctrl+C)</string>
     <string name="bubble_clear">Clear screen (Clear)</string>
@@ -43,6 +44,7 @@
     <string name="canvas_selection_start_handle">Selection start handle</string>
     <string name="canvas_selection_end_handle">Selection end handle</string>
     <string name="canvas_copied_selection">Copied terminal selection</string>
+    <string name="canvas_copy_preserved_newlines">Contains multiple lines. Line breaks preserved.</string>
     <string name="canvas_pasted">Pasted clipboard content</string>
     <string name="canvas_interrupt_sent">Sent interrupt (Ctrl+C)</string>
     <string name="canvas_cleared">Terminal screen cleared</string>

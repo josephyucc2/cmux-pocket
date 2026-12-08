@@ -32,6 +32,7 @@ import kotlin.math.roundToInt
 fun ContextualActionBubble(
     offset: IntOffset,
     onCopy: () -> Unit,
+    onCopySingleLine: () -> Unit,
     onPaste: () -> Unit,
     onInterrupt: () -> Unit,
     onClear: () -> Unit,
@@ -60,6 +61,16 @@ fun ContextualActionBubble(
                 text = if (hasSelection) stringResource(R.string.bubble_copy_selection) else stringResource(R.string.bubble_copy_screen),
                 onClick = {
                     onCopy()
+                    onDismiss()
+                }
+            )
+
+            BubbleItem(
+                icon = Icons.Default.ContentCopy,
+                iconTint = theme.primary,
+                text = stringResource(R.string.bubble_copy_single_line),
+                onClick = {
+                    onCopySingleLine()
                     onDismiss()
                 }
             )
