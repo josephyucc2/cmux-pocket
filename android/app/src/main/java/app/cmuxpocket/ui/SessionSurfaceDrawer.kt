@@ -176,7 +176,8 @@ fun SessionSurfaceDrawer(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             for (pair in surfacePairs) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    // Both cards take the taller card's height (titles wrap to 2 lines).
+                                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     for (surface in pair) {
@@ -189,7 +190,7 @@ fun SessionSurfaceDrawer(
                                             },
                                             onClose = { onCloseSurface(surface.id) },
                                             onRename = onRenameSurface?.let { cb -> { cb(surface) } },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f).fillMaxHeight()
                                         )
                                     }
                                     if (pair.size == 1) {
@@ -199,7 +200,7 @@ fun SessionSurfaceDrawer(
                                                 onDismissRequest()
                                                 onNewSurfaceClick()
                                             },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f).fillMaxHeight()
                                         )
                                     }
                                 }
@@ -302,23 +303,65 @@ private fun SurfaceCard(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = "#${surface.tabIndex + 1} ${surface.displayTitle}",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
                     color = if (isSelected) C.blue else C.ink,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
 
                 Spacer(modifier = Modifier.width(4.dp))
+                var menuExpanded by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.menu_rename),
+                            tint = C.ink3,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.background(C.chip)
+                    ) {
+                        if (onRename != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_rename), color = C.ink) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Edit, contentDescription = null, tint = C.ink, modifier = Modifier.size(16.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRename()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.menu_close), color = C.red) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Close, contentDescription = null, tint = C.red, modifier = Modifier.size(16.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onClose()
+                            }
+                        )
+                    }
+                }
+            }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 // Agent status badge
                 if (agentStatus == SurfaceAgentStatus.WORKING) {
                     Box(
@@ -383,61 +426,19 @@ private fun SurfaceCard(
                         )
                     }
                 }
-                    var menuExpanded by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = stringResource(R.string.menu_rename),
-                                tint = C.ink3,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                            modifier = Modifier.background(C.chip)
-                        ) {
-                            if (onRename != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.menu_rename), color = C.ink) },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Edit, contentDescription = null, tint = C.ink, modifier = Modifier.size(16.dp))
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onRename()
-                                    }
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.menu_close), color = C.red) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Close, contentDescription = null, tint = C.red, modifier = Modifier.size(16.dp))
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onClose()
-                                }
-                            )
-                        }
-                    }
+                // cwd only: the bare type ("terminal") says nothing, the badge is enough
+                surface.cwd?.takeIf { it.isNotBlank() }?.let { cwd ->
+                    Text(
+                        text = cwd,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = C.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 6.dp).weight(1f)
+                    )
                 }
             }
-
-            // Preview line
-            val previewText = surface.cwd?.takeIf { it.isNotBlank() } ?: surface.type
-            Text(
-                text = previewText,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                color = C.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -632,7 +633,7 @@ private fun NeedsMeSection(
                 ) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         val name = if (it.clickable) "${it.workspaceTitle} / ${it.surfaceTitle}" else it.cwd ?: it.workspaceTitle
-                        Text(name, fontSize = 14.sp, color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(name, fontSize = 14.sp, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         app.cmuxpocket.needsme.waitedMinutes(it.since, now)?.let { m ->
                             Text("已等 $m 分", fontSize = 12.sp, color = C.ink3, modifier = Modifier.padding(start = 8.dp))
                         }
