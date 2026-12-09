@@ -26,6 +26,7 @@
     <string name="chat_thinking_seconds">思考 %1$d 秒</string>
     <string name="chat_thinking">思考</string>
     <string name="chat_thinking_empty">沒有留下思考內容</string>
+    <string name="chat_compact_summary">對話已壓縮 · 摘要</string>
     <string name="chat_tools_count">執行了 %1$d 個工具</string>
     <string name="chat_input_more">顯示其餘 %1$d 行</string>
     <string name="chat_input_less">收合</string>

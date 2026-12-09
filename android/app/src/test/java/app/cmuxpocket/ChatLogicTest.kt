@@ -51,6 +51,21 @@ class ChatLogicTest {
         assertEquals(listOf(ChatToolState.DONE, ChatToolState.FAILED), tools.tools.map { it.state })
     }
 
+    @Test fun compactSummaryIsItsOwnRowAndUnknownKindsAreDropped() {
+        val wire = """[{"id":"c:0","kind":"compactSummary","text":"# S","timestamp":"2026-12-04T09:43:09.885Z"},
+            {"id":"n:0","kind":"futureKind","text":"x","extra":{"a":1}}]"""
+        val decoded = Json { ignoreUnknownKeys = true }.decodeFromString<List<ChatItem>>(wire)
+        val items = listOf(think("k1", 1), tool("t1")) + decoded + listOf(think("k2", 2), tool("t2"), result("r2", "t2"))
+        val rows = buildChatRows(items, SurfaceAgentStatus.IDLE, emptyList())
+        assertEquals(
+            listOf(ChatRow.Thinking::class, ChatRow.Tools::class, ChatRow.Summary::class, ChatRow.Thinking::class, ChatRow.Tools::class),
+            rows.map { it::class },
+        )
+        assertEquals(ChatRow.Summary("c:0#summary", "# S", "2026-12-04T09:43:09.885Z"), rows[2])
+        // The summary ends the tool run before it: the earlier tool has no result, so it stopped.
+        assertEquals(ChatToolState.STOPPED, (rows[1] as ChatRow.Tools).tools.single().state)
+    }
+
     @Test fun thinkingWithoutSecondsIsNull() {
         val rows = buildChatRows(listOf(think("k", null, "x")), SurfaceAgentStatus.IDLE, emptyList())
         assertNull((rows[0] as ChatRow.Thinking).seconds)

@@ -23,6 +23,8 @@ pub const MAX_ITEMS_BYTES: usize = 1_000_000;
 /// One incremental read takes at most this much; the rest follows on later polls.
 pub const INCREMENT_BYTES: u64 = 1 << 20;
 const TEXT_LIMIT: usize = 20_000;
+/// Compaction summaries run 9k–21k chars and are sent whole; this only bounds a malformed one.
+const SUMMARY_LIMIT: usize = 200_000;
 const DETAIL_LIMIT: usize = 4_000;
 
 /// Prefixes of user "text" that is really harness output rather than typing.
@@ -180,10 +182,27 @@ fn strip_image_tags(s: &str) -> String {
     out.trim().to_string()
 }
 
+/// The text Claude Code continues from after `/compact` or an automatic compaction.
+fn compact_summary_item(v: &Value, prefix: &str) -> Option<Value> {
+    let text = tool_result_text(&v["message"]["content"]);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut item = json!({"id": format!("{prefix}:0"), "kind": "compactSummary", "text": truncate_chars(text, SUMMARY_LIMIT)});
+    if let Some(ts) = v.get("timestamp").and_then(Value::as_str) {
+        item["timestamp"] = json!(ts);
+    }
+    Some(item)
+}
+
 /// `line_id` is `o<byte offset>` of the line; image refs point back at it so
 /// the phone can fetch the inline (base64) data later with `chat.image`.
 fn user_items(v: &Value, prefix: &str, line_id: &str) -> Vec<Value> {
-    let meta = flag(v, "isMeta") || flag(v, "isCompactSummary");
+    if flag(v, "isCompactSummary") {
+        return compact_summary_item(v, prefix).into_iter().collect();
+    }
+    let meta = flag(v, "isMeta");
     if meta {
         if let Some(path) = image_source(&v["message"]["content"]) {
             return vec![json!({"kind": IMAGE_SOURCE, "path": path})];
@@ -691,15 +710,69 @@ mod tests {
         let mut meta = user("m", json!("hi"));
         meta["isMeta"] = json!(true);
         assert!(parse_line(&meta.to_string(), "x").is_empty());
-        let mut compact = user("c", json!("summary"));
-        compact["isCompactSummary"] = json!(true);
-        assert!(parse_line(&compact.to_string(), "x").is_empty());
         // api-request-blob carries a message field but is not a message
         let blob = json!({"type":"api-request-blob","message":{"content":"secret"}});
         assert!(parse_line(&blob.to_string(), "x").is_empty());
         assert!(parse_line(r#"{"type":"queue-operation"}"#, "x").is_empty());
         assert!(parse_line("{broken", "x").is_empty());
         assert!(parse_line(r#"{"type":"user"}"#, "x").is_empty());
+    }
+
+    fn summary(uuid: &str, content: Value) -> Value {
+        let mut v = user(uuid, content);
+        v["isCompactSummary"] = json!(true);
+        v["isVisibleInTranscriptOnly"] = json!(true);
+        v["timestamp"] = json!("2026-12-04T09:43:09.885Z");
+        v
+    }
+
+    #[test]
+    fn compact_summary_is_sent_whole() {
+        let long = format!("This session is being continued from a previous conversation.\n\n{}", "摘".repeat(TEXT_LIMIT + 5));
+        let items = parse_line(&summary("c1", json!(long)).to_string(), "x");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "c1:0");
+        assert_eq!(items[0]["kind"], "compactSummary");
+        assert_eq!(items[0]["timestamp"], "2026-12-04T09:43:09.885Z");
+        assert_eq!(items[0]["text"], long.as_str());
+
+        // content blocks: text parts are joined, other blocks dropped
+        let blocks = json!([{"type":"text","text":"part one"},{"type":"tool_use","id":"t"},{"type":"text","text":"part two"}]);
+        let items = parse_line(&summary("c2", blocks).to_string(), "x");
+        assert_eq!(items[0]["text"], "part one\npart two");
+
+        // without a timestamp the field is left out; an empty summary is dropped
+        let mut bare = summary("c3", json!("s"));
+        bare.as_object_mut().unwrap().remove("timestamp");
+        assert!(parse_line(&bare.to_string(), "x")[0].get("timestamp").is_none());
+        assert!(parse_line(&summary("c4", json!("  ")).to_string(), "x").is_empty());
+        assert!(parse_line(&summary("c5", json!([])).to_string(), "x").is_empty());
+    }
+
+    #[test]
+    fn every_compaction_is_kept_and_increments_send_only_new_ones() {
+        let path = temp_file("compact");
+        let first = format!(
+            "{}{}{}",
+            line(user("u1", json!("hi"))),
+            line(summary("c1", json!("first summary"))),
+            line(user("u2", json!("again"))),
+        );
+        std::fs::write(&path, &first).unwrap();
+        let out = read_chat(&path, None).unwrap();
+        assert_eq!(kinds(&out.items), ["user", "compactSummary", "user"]);
+        let cur = Cursor { file_id: out.file_id, offset: out.offset };
+
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(line(summary("c2", json!([{"type":"text","text":"second summary"}]))).as_bytes()).unwrap();
+        let next = read_chat(&path, Some(cur)).unwrap();
+        assert!(!next.reset);
+        assert_eq!(next.items, vec![json!({"id":"c2:0","kind":"compactSummary","text":"second summary","timestamp":"2026-12-04T09:43:09.885Z"})]);
+
+        let all = read_chat(&path, None).unwrap();
+        let texts: Vec<_> = all.items.iter().filter(|i| i["kind"] == "compactSummary").map(|i| i["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["first summary", "second summary"]);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

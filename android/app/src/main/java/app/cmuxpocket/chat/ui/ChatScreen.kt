@@ -75,6 +75,8 @@ import app.cmuxpocket.chat.replyFooterKeys
 import app.cmuxpocket.chat.toolLabel
 import app.cmuxpocket.chat.toolTextTruncated
 import app.cmuxpocket.ui.SurfaceAgentStatus
+import app.cmuxpocket.usage.localTime
+import java.time.ZoneId
 import kotlinx.coroutines.launch
 
 /** "Chat | Terminal" switch; each half is a 48dp-high touch target around the 36dp visual. */
@@ -299,6 +301,7 @@ private fun MessageList(
                     if (row.key in footers) Box(Modifier.height(48.dp)) { if (row.key in finished) CopyIconButton(row.markdown) }
                 }
                 is ChatRow.Thinking -> ThinkingLine(row, expanded)
+                is ChatRow.Summary -> SummaryCard(row, expanded)
                 is ChatRow.Tools -> {
                     ToolsBlock(row, expanded)
                     ChatFileStrip(row.files, state.surfaceId, row.key, actions, onPreview)
@@ -410,6 +413,41 @@ private fun ThinkingLine(row: ChatRow.Thinking, expanded: SnapshotStateMap<Strin
         if (open) {
             if (row.text.isBlank()) Text(stringResource(R.string.chat_thinking_empty), color = ChatColors.ink3, fontSize = 14.sp, fontStyle = FontStyle.Italic)
             else Text(row.text, color = ChatColors.ink3, fontSize = 14.sp, lineHeight = 21.sp)
+        }
+    }
+}
+
+/** A compaction summary: one centred line that opens to the whole summary; long press copies all of it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SummaryCard(row: ChatRow.Summary, expanded: SnapshotStateMap<String, Boolean>) {
+    val k = "summary:${row.key}"
+    val open = expanded[k] == true
+    val context = LocalContext.current
+    val copy = remember(row.markdown) { { copyText(context, row.markdown) } }
+    val time = remember(row.timestamp) { localTime(row.timestamp, ZoneId.systemDefault()) }
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), Alignment.Center) {
+        Column(
+            (if (open) Modifier.fillMaxWidth() else Modifier)
+                .clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape),
+        ) {
+            Row(
+                Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)
+                    .combinedClickable(
+                        role = Role.Button, onLongClickLabel = stringResource(R.string.chat_copy_all),
+                        onClick = { expanded[k] = !open }, onLongClick = copy,
+                    )
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(stringResource(R.string.chat_compact_summary), color = ChatColors.ink2, fontSize = 14.sp, maxLines = 1)
+                time?.let { Text(it, color = ChatColors.ink3, fontSize = 13.sp, maxLines = 1) }
+                Chevron(open)
+            }
+            if (open) CompositionLocalProvider(LocalMdLongPress provides copy) {
+                MarkdownText(row.markdown, Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp))
+            }
         }
     }
 }
