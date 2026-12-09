@@ -28,7 +28,7 @@ pub const CAP_CLIENT_VISIBILITY: &str = "client.visibility.v1";
 /// Auth may request `"compression": "deflate"` (zlib Binary frames for large JSON).
 pub const CAP_COMPRESSION_DEFLATE: &str = "compression.deflate.v1";
 
-/// `usage.accounts` is understood (Claude account usage from claude-quota).
+/// `usage.accounts` is understood (Claude account usage from claude-quota, codex usage from codex-quota).
 pub const CAP_USAGE: &str = "usage.v1";
 /// `needsMe.get` and the `needsMe.changed` event are understood.
 pub const CAP_NEEDS_ME: &str = "needs_me.v1";

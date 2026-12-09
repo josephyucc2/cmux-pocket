@@ -13,4 +13,5 @@
     <string name="usage_stale">資料過舊</string>
     <string name="usage_none">讀不到</string>
     <string name="usage_same_login">與 %1$s 同一登入</string>
+    <string name="usage_data_ago">%1$s前的資料</string>
 </resources>

@@ -68,4 +68,30 @@ class UsageLogicTest {
         assertEquals("Gateway disconnected", errorText("Gateway disconnected"))
         assertEquals("RPC Error: null", errorText("RPC Error: null"))
     }
+
+    @Test fun codexCardAndError() {
+        val d = parseUsage(Json.parseToJsonElement("""{"accounts":[
+          {"alias":"codex","source":"session","at":1796859148.3,"plan":"team","five_hour":{"pct":5.0,"resets_at":"2026-12-10T03:28:34+00:00"},"seven_day":{"pct":100.0,"resets_at":"2026-12-12T00:00:00+00:00"},"scoped":[]},
+          {"alias":"b","source":"live"}],"error":"boom"}"""))
+        val c = d.accounts[0]
+        assertEquals(1796859148.3, c.at!!, 0.0)
+        assertEquals("team", c.plan)
+        assertEquals(5.0, c.fiveHour!!.pct, 0.0)
+        assertEquals(100.0, c.sevenDay!!.pct, 0.0)
+        assertEquals("boom", d.error)
+        assertNull(d.accounts[1].at)
+        assertNull(d.accounts[1].plan)
+        assertNull(parseUsage(Json.parseToJsonElement("""{"accounts":[]}""")).error)
+    }
+
+    @Test fun ago() {
+        val t = now.epochSecond.toDouble()
+        assertNull(agoText(null, now))
+        assertNull(agoText(0.0, now))
+        assertEquals("0 分", agoText(t, now))
+        assertEquals("59 分", agoText(t - 59 * 60 - 30, now))
+        assertEquals("2 小時", agoText(t - 2 * 3600 - 10, now))
+        assertEquals("3 天", agoText(t - 3 * 86400 - 10, now))
+        assertEquals("0 分", agoText(t + 600, now))
+    }
 }

@@ -136,11 +136,11 @@ fn default_updates_dir() -> PathBuf {
     home.join("Library/Application Support/cmux-pocket-chat/updates")
 }
 
-fn default_quota_command() -> PathBuf {
+fn default_quota_command(name: &str) -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    home.join(".local/bin/claude-quota")
+    home.join(".local/bin").join(name)
 }
 
 fn default_needs_me_state() -> PathBuf {
@@ -187,7 +187,7 @@ impl CmuxGateway {
             surface_identity: SurfaceIdentityMap::new(),
             uploads_root: default_uploads_root(),
             updates_dir: default_updates_dir(),
-            usage: Arc::new(UsageState::new(default_quota_command())),
+            usage: Arc::new(UsageState::new(default_quota_command("claude-quota"), default_quota_command("codex-quota"))),
             needs_me_state: default_needs_me_state(),
             priority_surfaces: Arc::new(Mutex::new(HashSet::new())),
             refresh_trigger: Arc::new(Notify::new()),
@@ -222,7 +222,13 @@ impl CmuxGateway {
 
     /// Overrides the `claude-quota` executable behind `usage.accounts`.
     pub fn with_quota_command(mut self, command: PathBuf) -> Self {
-        self.usage = Arc::new(UsageState::new(command));
+        self.usage = Arc::new(UsageState::new(command, self.usage.codex_command.clone()));
+        self
+    }
+
+    /// Overrides the `codex-quota` executable behind `usage.accounts`.
+    pub fn with_codex_quota_command(mut self, command: PathBuf) -> Self {
+        self.usage = Arc::new(UsageState::new(self.usage.command.clone(), command));
         self
     }
 

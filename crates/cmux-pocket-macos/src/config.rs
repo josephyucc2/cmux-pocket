@@ -44,6 +44,10 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_command: Option<PathBuf>,
 
+    /// Optional explicit path to `codex-quota` (default `~/.local/bin/codex-quota`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_quota_command: Option<PathBuf>,
+
     /// Optional explicit path to the needs-me collector state (default `~/.local/state/cmux-needs-me/state.json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_me_state: Option<PathBuf>,
@@ -102,6 +106,7 @@ impl Default for GatewayConfig {
             log_dir: None,
             updates_dir: None,
             quota_command: None,
+            codex_quota_command: None,
             needs_me_state: None,
             cmux_path: None,
             extra: toml::Table::new(),
@@ -139,6 +144,10 @@ impl GatewayConfig {
 
         if let Some(quota_command) = &self.quota_command {
             validate_outside_cellar(quota_command, "quota_command")?;
+        }
+
+        if let Some(codex_quota_command) = &self.codex_quota_command {
+            validate_outside_cellar(codex_quota_command, "codex_quota_command")?;
         }
 
         if let Some(cmux_path) = &self.cmux_path {
@@ -233,6 +242,18 @@ impl GatewayConfig {
             .quota_command
             .clone()
             .unwrap_or_else(|| PathBuf::from("~/.local/bin/claude-quota"));
+        match p.strip_prefix("~") {
+            Ok(rest) => paths.home_dir.join(rest),
+            Err(_) => p,
+        }
+    }
+
+    /// Resolves the `codex-quota` command; a leading `~/` expands to the home directory.
+    pub fn resolve_codex_quota_command(&self, paths: &PocketPaths) -> PathBuf {
+        let p = self
+            .codex_quota_command
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("~/.local/bin/codex-quota"));
         match p.strip_prefix("~") {
             Ok(rest) => paths.home_dir.join(rest),
             Err(_) => p,
@@ -483,6 +504,20 @@ mod tests {
         assert_eq!(config.resolve_quota_command(&paths), PathBuf::from("/Users/me/bin/q"));
         config.quota_command = Some(PathBuf::from("/opt/q"));
         assert_eq!(config.resolve_quota_command(&paths), PathBuf::from("/opt/q"));
+    }
+
+    #[test]
+    fn test_resolve_codex_quota_command() {
+        let paths = PocketPaths::from_home_dir(Path::new("/Users/me"));
+        let mut config = GatewayConfig::default();
+        assert_eq!(
+            config.resolve_codex_quota_command(&paths),
+            PathBuf::from("/Users/me/.local/bin/codex-quota")
+        );
+        config.codex_quota_command = Some(PathBuf::from("~/bin/q"));
+        assert_eq!(config.resolve_codex_quota_command(&paths), PathBuf::from("/Users/me/bin/q"));
+        config.codex_quota_command = Some(PathBuf::from("/opt/q"));
+        assert_eq!(config.resolve_codex_quota_command(&paths), PathBuf::from("/opt/q"));
     }
 
     #[test]

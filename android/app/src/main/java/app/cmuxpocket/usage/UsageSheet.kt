@@ -54,7 +54,7 @@ fun UsageSheet(connected: Boolean, fetch: suspend (fresh: Boolean) -> JsonElemen
         try {
             data = parseUsage(currentFetch(fresh))
             loadedAt = Instant.now()
-            error = null
+            error = data?.error
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -110,6 +110,8 @@ private fun AccountCard(all: List<UsageAccount>, a: UsageAccount, zone: ZoneId, 
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape).padding(12.dp)) {
         Text(a.alias, color = ChatColors.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         a.email?.takeIf { it.isNotBlank() }?.let { Text(it, color = ChatColors.ink2, fontSize = 12.sp) }
+        a.plan?.takeIf { it.isNotBlank() }?.let { Text(it, color = ChatColors.ink2, fontSize = 12.sp) }
+        if (a.source == "session") agoText(a.at, now)?.let { Text(stringResource(R.string.usage_data_ago, it), color = ChatColors.ink3, fontSize = 12.sp) }
         sameLoginAliases(all, a).takeIf { it.isNotEmpty() }?.let { Text(stringResource(R.string.usage_same_login, it.joinToString("、")), color = ChatColors.amber, fontSize = 12.sp) }
         when (a.source) {
             "stale" -> R.string.usage_stale

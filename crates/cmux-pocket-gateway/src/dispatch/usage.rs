@@ -1,4 +1,4 @@
-//! `usage.accounts` RPC: usage of every Claude account on this Mac, read from `claude-quota`.
+//! `usage.accounts` RPC: usage of every Claude account on this Mac, read from `claude-quota`, plus codex usage from `codex-quota`.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -22,17 +22,20 @@ const ACCOUNTS: [(&str, &str); 3] = [
     ("c", ".claude-c/.claude.json"),
 ];
 
-/// Shared by all clients: the command to run and the last `--fresh` attempt.
-/// The lock is held for a whole run, so runs are serialized (claude-quota's cache writes are not atomic).
+/// Shared by all clients: the commands to run and the last `--fresh` attempt.
+/// The lock is held for a whole claude-quota run, so those runs are serialized (its cache writes are not atomic);
+/// codex-quota has no cache file and stays outside the lock.
 pub struct UsageState {
-    command: PathBuf,
+    pub(crate) command: PathBuf,
+    pub(crate) codex_command: PathBuf,
     last_fresh: Mutex<Option<Instant>>,
 }
 
 impl UsageState {
-    pub fn new(command: PathBuf) -> Self {
+    pub fn new(command: PathBuf, codex_command: PathBuf) -> Self {
         Self {
             command,
+            codex_command,
             last_fresh: Mutex::new(None),
         }
     }
@@ -59,7 +62,11 @@ pub(crate) async fn dispatch(
 }
 
 async fn accounts(state: &UsageState, fresh: bool) -> Result<Value, String> {
-    let raw = fetch(&state.last_fresh, fresh, |f| run_quota(&state.command, f)).await?;
+    let claude = fetch(&state.last_fresh, fresh, |f| {
+        run_quota(&state.command, if f { &["--json", "--all", "--fresh"][..] } else { &["--json", "--all"][..] })
+    });
+    let (claude, codex) = tokio::join!(claude, run_quota(&state.codex_command, &["--json"]));
+    let (raw, error) = merge(claude, codex)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let now = now_secs();
     let (emails, burn) = tokio::task::spawn_blocking(move || {
@@ -72,7 +79,30 @@ async fn accounts(state: &UsageState, fresh: bool) -> Result<Value, String> {
     })
     .await
     .unwrap_or_default();
-    Ok(convert(&raw, &emails, burn, now))
+    let mut result = convert(&raw, &emails, burn, now);
+    if let Some(e) = error {
+        result["error"] = e.into();
+    }
+    Ok(result)
+}
+
+/// Adds the codex card to claude's map. Either side may fail alone; both failing is an error (claude's message).
+fn merge(claude: Result<Value, String>, codex: Result<Value, String>) -> Result<(Value, Option<String>), String> {
+    let card = codex.and_then(|v| match v.get("codex") {
+        Some(c) if c.is_object() => Ok(c.clone()),
+        _ => Err("codex-quota 輸出沒有 codex 資料".to_string()),
+    });
+    match (claude, card) {
+        (Ok(mut raw), card) => {
+            let card = card.unwrap_or_else(|note| json!({"source": "none", "note": note}));
+            if let Some(m) = raw.as_object_mut() {
+                m.insert("codex".into(), card);
+            }
+            Ok((raw, None))
+        }
+        (Err(e), Ok(card)) => Ok((json!({"codex": card}), Some(e))),
+        (Err(e), Err(_)) => Err(e),
+    }
 }
 
 /// Runs `run(fresh)` under the lock. A second fresh within 60 s of the last one is a normal read.
@@ -90,19 +120,17 @@ where
 }
 
 /// Runs the absolute path directly (no shell, no PATH lookup); only fixed args are passed.
-async fn run_quota(command: &Path, fresh: bool) -> Result<Value, String> {
+async fn run_quota(command: &Path, args: &[&str]) -> Result<Value, String> {
+    let name = command.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let mut cmd = tokio::process::Command::new(command);
-    cmd.args(["--json", "--all"]);
-    if fresh {
-        cmd.arg("--fresh");
-    }
+    cmd.args(args);
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = match tokio::time::timeout(RUN_TIMEOUT, cmd.output()).await {
-        Err(_) => return Err("查詢額度逾時（25 秒），請稍後再試".into()),
+        Err(_) => return Err(format!("{name} 查詢額度逾時（25 秒），請稍後再試")),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("找不到 claude-quota：{}", command.display()))
+            return Err(format!("找不到 {name}：{}", command.display()))
         }
-        Ok(Err(e)) => return Err(format!("無法啟動 claude-quota：{e}")),
+        Ok(Err(e)) => return Err(format!("無法啟動 {name}：{e}")),
         Ok(Ok(out)) => out,
     };
     if !out.status.success() {
@@ -115,9 +143,9 @@ async fn run_quota(command: &Path, fresh: bool) -> Result<Value, String> {
             .chars()
             .take(200)
             .collect();
-        return Err(format!("claude-quota 執行失敗（{}）：{last}", out.status));
+        return Err(format!("{name} 執行失敗（{}）：{last}", out.status));
     }
-    serde_json::from_slice(&out.stdout).map_err(|_| "claude-quota 輸出不是有效的 JSON".to_string())
+    serde_json::from_slice(&out.stdout).map_err(|_| format!("{name} 輸出不是有效的 JSON"))
 }
 
 pub(crate) fn now_secs() -> i64 {
@@ -208,7 +236,7 @@ fn window(v: &Value) -> Option<Value> {
 
 fn convert(raw: &Value, emails: &[(String, String)], burn_until: Option<String>, now: i64) -> Value {
     let mut accounts = Vec::new();
-    for (alias, _) in ACCOUNTS {
+    for alias in ACCOUNTS.map(|(a, _)| a).into_iter().chain(["codex"]) {
         let Some(a) = raw.get(alias).and_then(Value::as_object) else {
             continue;
         };
@@ -220,6 +248,9 @@ fn convert(raw: &Value, emails: &[(String, String)], burn_until: Option<String>,
         o.insert("source".into(), a.get("source").cloned().unwrap_or_else(|| "none".into()));
         if let Some(n) = a.get("note").filter(|n| n.is_string()) {
             o.insert("note".into(), n.clone());
+        }
+        if let Some(p) = a.get("plan").filter(|p| alias == "codex" && p.is_string()) {
+            o.insert("plan".into(), p.clone());
         }
         o.insert("at".into(), a.get("at").cloned().unwrap_or(Value::Null));
         let usage = a.get("usage");
@@ -272,6 +303,7 @@ mod tests {
         let a = r["accounts"].as_array().unwrap();
         let names: Vec<_> = a.iter().map(|x| x["alias"].as_str().unwrap()).collect();
         assert_eq!(names, ["main", "b", "c"]);
+        assert!(a.iter().all(|x| x.get("plan").is_none()));
         assert_eq!(r["fetched_at"], 99);
         assert!(r.get("burn_until").is_none());
         assert_eq!(a[0]["email"], "a@b.c");
@@ -292,6 +324,38 @@ mod tests {
         let r = convert(&json!({"b": raw()["b"].clone()}), &[], Some("x".into()), 1);
         assert_eq!(r["accounts"].as_array().unwrap().len(), 1);
         assert_eq!(r["burn_until"], "x");
+    }
+
+    #[test]
+    fn convert_codex_card() {
+        let mut r = raw();
+        r["codex"] = json!({"at": 4.0, "source": "session", "plan": "team",
+            "usage": {"five_hour": {"pct": 5.0, "resets_at": null}}});
+        let c = convert(&r, &[], None, 1)["accounts"][3].clone();
+        assert_eq!((c["alias"].clone(), c["plan"].clone(), c["five_hour"]["pct"].clone()), ("codex".into(), "team".into(), 5.0.into()));
+        assert!(c.get("email").is_none());
+        // plan only counts when it is a string; none card keeps the note
+        r["codex"] = json!({"source": "none", "note": "壞了", "plan": 1});
+        let c = convert(&r, &[], None, 1)["accounts"][3].clone();
+        assert!(c.get("plan").is_none() && c["at"].is_null() && c["scoped"] == json!([]));
+        assert_eq!((c["source"].clone(), c["note"].clone()), ("none".into(), "壞了".into()));
+    }
+
+    #[test]
+    fn merge_cases() {
+        let ok = json!({"codex": {"source": "live", "at": 1.0}});
+        let (raw, err) = merge(Ok(json!({"b": {}})), Ok(ok.clone())).unwrap();
+        assert!(err.is_none() && raw["codex"]["source"] == "live" && raw.get("b").is_some());
+        // codex failures (error or no "codex" object) still give a none card
+        for bad in [Err("boom".to_string()), Ok(json!({"x": 1}))] {
+            let (raw, err) = merge(Ok(json!({"b": {}})), bad).unwrap();
+            assert!(err.is_none() && raw["codex"]["source"] == "none" && raw["codex"]["note"].is_string());
+        }
+        // claude fails alone: codex only + error
+        let (raw, err) = merge(Err("c壞".into()), Ok(ok)).unwrap();
+        assert_eq!((err.as_deref(), raw.as_object().unwrap().len()), (Some("c壞"), 1));
+        // both fail: claude's message
+        assert_eq!(merge(Err("c壞".into()), Err("x壞".into())).unwrap_err(), "c壞");
     }
 
     #[test]
@@ -380,12 +444,12 @@ mod tests {
 
     #[tokio::test]
     async fn run_errors_are_readable() {
-        let e = run_quota(Path::new("/nonexistent/claude-quota"), false).await.unwrap_err();
-        assert!(e.contains("找不到"), "{e}");
-        let e = run_quota(Path::new("/usr/bin/false"), false).await.unwrap_err();
-        assert!(e.contains("執行失敗"), "{e}");
-        let e = run_quota(Path::new("/bin/echo"), false).await.unwrap_err(); // prints args, not JSON
-        assert!(e.contains("JSON"), "{e}");
+        let e = run_quota(Path::new("/nonexistent/codex-quota"), &["--json"]).await.unwrap_err();
+        assert!(e.contains("找不到 codex-quota"), "{e}");
+        let e = run_quota(Path::new("/usr/bin/false"), &["--json"]).await.unwrap_err();
+        assert!(e.contains("false 執行失敗"), "{e}");
+        let e = run_quota(Path::new("/bin/echo"), &["--json"]).await.unwrap_err(); // prints args, not JSON
+        assert!(e.contains("echo 輸出不是有效的 JSON"), "{e}");
     }
 
     /// Runs the REAL claude-quota: `cargo test -p cmux-pocket-gateway real_claude_quota -- --ignored --nocapture`.
@@ -393,7 +457,7 @@ mod tests {
     #[ignore]
     async fn real_claude_quota() {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-        let state = UsageState::new(home.join(".local/bin/claude-quota"));
+        let state = UsageState::new(home.join(".local/bin/claude-quota"), home.join(".local/bin/codex-quota"));
         let v = accounts(&state, false).await.unwrap();
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
     }

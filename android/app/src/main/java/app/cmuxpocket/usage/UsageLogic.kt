@@ -24,8 +24,10 @@ data class UsageAccount(
     val fiveHour: UsageWindow?,
     val sevenDay: UsageWindow?,
     val scoped: List<UsageScoped>,
+    val at: Double? = null,
+    val plan: String? = null,
 )
-data class UsageData(val accounts: List<UsageAccount>, val burnUntil: String?)
+data class UsageData(val accounts: List<UsageAccount>, val burnUntil: String?, val error: String? = null)
 
 enum class UsageLevel { CALM, WARN, CRIT }
 
@@ -62,13 +64,15 @@ fun parseUsage(root: JsonElement): UsageData {
             note = ao["note"].str(),
             fiveHour = window(ao["five_hour"]),
             sevenDay = window(ao["seven_day"]),
+            at = ao["at"].num(),
+            plan = ao["plan"].str(),
             scoped = (ao["scoped"] as? JsonArray).orEmpty().mapNotNull { s ->
                 val name = s.obj()?.get("name").str() ?: return@mapNotNull null
                 window(s)?.let { UsageScoped(name, it) }
             },
         )
     }
-    return UsageData(accounts, o?.get("burn_until").str())
+    return UsageData(accounts, o?.get("burn_until").str(), o?.get("error").str())
 }
 
 fun parseInstant(iso: String?): Instant? =
@@ -99,3 +103,14 @@ fun sameLoginAliases(all: List<UsageAccount>, a: UsageAccount): List<String> {
 /** callRpc reports gateway errors as `RPC Error: {"code":..,"message":".."}`; show only the message. */
 fun errorText(raw: String): String =
     runCatching { Json.parseToJsonElement(raw.removePrefix("RPC Error: ")).obj()?.get("message").str() }.getOrNull() ?: raw
+
+/** "5 分" / "2 小時" / "3 天" since [at] (epoch seconds); null when missing or non-positive; future counts as 0. */
+fun agoText(at: Double?, now: Instant): String? {
+    if (at == null || at <= 0) return null
+    val mins = maxOf(0L, Duration.between(Instant.ofEpochMilli((at * 1000).toLong()), now).toMinutes())
+    return when {
+        mins < 60 -> "$mins 分"
+        mins < 24 * 60 -> "${mins / 60} 小時"
+        else -> "${mins / 1440} 天"
+    }
+}
