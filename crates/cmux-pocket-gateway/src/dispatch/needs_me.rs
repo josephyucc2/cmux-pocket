@@ -21,7 +21,14 @@ pub(crate) async fn dispatch(ctx: &DispatchContext<'_>, id_val: &Value) -> Resul
     ctx.session.send_json(json!({"id": id_val, "result": result})).await
 }
 
+/// The collector writes a few KB; anything past this is treated as a broken file (stale).
+const MAX_STATE_BYTES: u64 = 1 << 20;
+const MAX_ITEMS: usize = 200;
+
 fn read(path: &Path) -> Option<Value> {
+    if std::fs::metadata(path).ok()?.len() > MAX_STATE_BYTES {
+        return None;
+    }
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
@@ -51,7 +58,7 @@ fn convert(raw: Option<&Value>, now: i64) -> Value {
     let items: Vec<Value> = raw
         .get("items")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|i| i.is_object()).map(item).collect())
+        .map(|a| a.iter().filter(|i| i.is_object()).take(MAX_ITEMS).map(item).collect())
         .unwrap_or_default();
     json!({"updatedAt": updated_at, "stale": !fresh, "items": items})
 }
