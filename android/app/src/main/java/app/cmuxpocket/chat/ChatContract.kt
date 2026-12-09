@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ChatItem(
     val id: String,
-    /** `user`, `text`, `thinking`, `tool` or `tool_result`; anything else is ignored. */
+    /** `user`, `text`, `thinking`, `tool`, `tool_result` or `compactSummary`; anything else is ignored. */
     val kind: String,
     val text: String? = null,
     val seconds: Int? = null,
@@ -23,6 +23,8 @@ data class ChatItem(
     val lines: Int = 0,
     /** Images pasted into a user prompt. */
     val images: List<ChatImageRef> = emptyList(),
+    /** ISO-8601 time of the transcript line; only sent with `compactSummary`. */
+    val timestamp: String? = null,
 )
 
 /** An image inside the transcript ([ref] for `chat.image`) and the file it came from, when known. */
@@ -66,6 +68,8 @@ sealed interface ChatRow {
     ) : ChatRow
     data class Assistant(override val key: String, val markdown: String, val files: List<String>) : ChatRow
     data class Thinking(override val key: String, val seconds: Int?, val text: String) : ChatRow
+    /** The summary Claude Code continues from after a compaction; [timestamp] is ISO-8601. */
+    data class Summary(override val key: String, val markdown: String, val timestamp: String?) : ChatRow
     /** One tool, or a merged run of consecutive tools. */
     data class Tools(override val key: String, val tools: List<ChatTool>, val files: List<String>) : ChatRow
 }

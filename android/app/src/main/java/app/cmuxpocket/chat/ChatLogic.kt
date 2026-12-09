@@ -11,7 +11,9 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-private val KNOWN_KINDS = setOf("user", "text", "thinking", "tool", "tool_result")
+private val KNOWN_KINDS = setOf("user", "text", "thinking", "tool", "tool_result", "compactSummary")
+/** Kinds that always make a row of their own. */
+private val SINGLE_KINDS = setOf("user", "text", "compactSummary")
 
 /** Dedupes by id keeping order; a repeated id replaces the earlier item in place. */
 fun mergeChatItems(current: List<ChatItem>, incoming: List<ChatItem>, reset: Boolean): List<ChatItem> {
@@ -27,16 +29,19 @@ private val LISTING_TOOLS = setOf("read", "grep", "glob", "ls")
 fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: List<String>): List<ChatRow> {
     val known = items.filter { it.kind in KNOWN_KINDS }
     val results = known.filter { it.kind == "tool_result" && it.toolId != null }.associateBy { it.toolId }
-    // A block is a single user/text item or a run of thinking/tool/tool_result items.
+    // A block is a single user/text/summary item or a run of thinking/tool/tool_result items.
     val blocks = mutableListOf<MutableList<ChatItem>>()
     for (item in known) {
-        val single = item.kind == "user" || item.kind == "text"
         val last = blocks.lastOrNull()
-        if (single || last == null || last[0].kind == "user" || last[0].kind == "text") blocks += mutableListOf(item) else last += item
+        if (item.kind in SINGLE_KINDS || last == null || last[0].kind in SINGLE_KINDS) blocks += mutableListOf(item) else last += item
     }
     val rows = mutableListOf<ChatRow>()
     blocks.forEachIndexed { index, group ->
         val block = group[0]
+        if (block.kind == "compactSummary") {
+            rows += ChatRow.Summary(block.id + "#summary", block.text.orEmpty(), block.timestamp)
+            return@forEachIndexed
+        }
         if (block.kind == "user" || block.kind == "text") {
             rows += if (block.kind == "user") userRow(block.id + "#user", block.text.orEmpty(), block.images.map(::chatImagePath))
             else ChatRow.Assistant(block.id + "#text", block.text.orEmpty(), cachedFilePaths(block.text.orEmpty(), 12, 3))
