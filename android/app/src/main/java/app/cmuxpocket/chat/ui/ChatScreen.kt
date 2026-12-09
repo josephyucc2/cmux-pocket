@@ -111,6 +111,7 @@ private fun ChatTopBar(
     onOpenDrawer: () -> Unit,
     onShowTerminal: () -> Unit,
     onOpenUsage: (() -> Unit)?,
+    needsMeBadge: String?,
     onOpenMcp: () -> Unit,
 ) {
     val (label, color) = when {
@@ -125,6 +126,11 @@ private fun ChatTopBar(
     Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenDrawer), Alignment.Center) {
             Icon(ChatIcons.Menu, stringResource(R.string.chat_open_sessions), tint = ChatColors.ink2, modifier = Modifier.size(22.dp))
+            if (needsMeBadge != null) Box(
+                Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 4.dp).defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                    .background(ChatColors.clay, androidx.compose.foundation.shape.CircleShape).padding(horizontal = 4.dp),
+                Alignment.Center,
+            ) { Text(needsMeBadge, color = ChatColors.onClay, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold) }
         }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -170,6 +176,7 @@ fun ChatScreen(
     onShowTerminal: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenUsage: (() -> Unit)? = null,
+    needsMeBadge: String? = null,
 ) {
     val state by actions.state.collectAsState()
     val context = LocalContext.current
@@ -191,7 +198,7 @@ fun ChatScreen(
     BoxWithConstraints(modifier.fillMaxSize().background(ChatColors.bg)) {
         val maxCardHeight = maxHeight * 0.6f
         Column(Modifier.fillMaxSize()) {
-            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage) { mcpOpen = true }
+            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage, needsMeBadge) { mcpOpen = true }
             if (state.awaitingChoice) ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {

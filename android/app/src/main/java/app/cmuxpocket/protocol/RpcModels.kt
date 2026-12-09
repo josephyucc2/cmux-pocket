@@ -91,6 +91,8 @@ data class WorkspaceInfo(
 @Serializable
 data class SurfaceInfo(
     @SerialName("id") val id: String,
+    /** Durable cmux UUID (`id` is the short `surface:N` ref); absent on old hosts. */
+    @SerialName("surface_uuid") val surfaceUuid: String? = null,
     @SerialName("type") val type: String = "terminal",
     @SerialName("title") val title: String? = null,
     @SerialName("workspace_key") val workspaceKey: String? = null,

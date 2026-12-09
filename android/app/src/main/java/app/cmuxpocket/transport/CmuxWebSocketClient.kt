@@ -82,6 +82,8 @@ class CmuxWebSocketClient(
     val workspaceEvents: SharedFlow<JsonObject> = _workspaceEvents.asSharedFlow()
     private val _agentCompletionEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
     val agentCompletionEvents: SharedFlow<JsonObject> = _agentCompletionEvents.asSharedFlow()
+    private val _needsMeEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 8)
+    val needsMeEvents: SharedFlow<JsonObject> = _needsMeEvents.asSharedFlow()
 
     private val _chatUpdates = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
     val chatUpdates: SharedFlow<JsonObject> = _chatUpdates.asSharedFlow()
@@ -281,6 +283,8 @@ class CmuxWebSocketClient(
                     _renderGridEvents.emit(envelope)
                 } else if (eventName == "agent.session.completed" && eventData != null) {
                     _agentCompletionEvents.emit(eventData.jsonObject)
+                } else if (eventName == "needsMe.changed" && eventData is JsonObject) {
+                    _needsMeEvents.emit(eventData)
                 } else if (eventName == "chat.update" && eventData != null) {
                     _chatUpdates.emit(eventData.jsonObject)
                 } else if ((eventName == "workspace.tree" || eventName == "mobile.sync.delta") && eventData != null) {

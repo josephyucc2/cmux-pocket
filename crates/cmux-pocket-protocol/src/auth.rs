@@ -30,6 +30,8 @@ pub const CAP_COMPRESSION_DEFLATE: &str = "compression.deflate.v1";
 
 /// `usage.accounts` is understood (Claude account usage from claude-quota).
 pub const CAP_USAGE: &str = "usage.v1";
+/// `needsMe.get` and the `needsMe.changed` event are understood.
+pub const CAP_NEEDS_ME: &str = "needs_me.v1";
 
 /// The Gateway can forward a phone's grid to a host that resizes the real PTY.
 /// Advertised only after probing that host capability.
@@ -49,6 +51,7 @@ pub const ALL_CAPABILITIES: &[&str] = &[
     CAP_CLIENT_VISIBILITY,
     CAP_COMPRESSION_DEFLATE,
     CAP_USAGE,
+    CAP_NEEDS_ME,
 ];
 
 fn default_auth_type() -> String {

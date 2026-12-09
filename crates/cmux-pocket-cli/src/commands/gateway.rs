@@ -81,7 +81,8 @@ pub async fn handle_gateway(
                         config.cmux_path.clone(),
                     )))
                     .with_updates_dir(config.resolve_updates_dir(paths))
-                    .with_quota_command(config.resolve_quota_command(paths)),
+                    .with_quota_command(config.resolve_quota_command(paths))
+                    .with_needs_me_state(config.resolve_needs_me_state(paths)),
             );
 
             let listener = match gateway.start().await {

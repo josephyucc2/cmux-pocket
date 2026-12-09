@@ -1,0 +1,211 @@
+//! `needsMe.get` RPC and the `needsMe.changed` watcher: the "needs me" board written by an external
+//! collector to `state.json` every 10 s. The gateway only trims it to the wire shape; categories are not recomputed.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde_json::{json, Value};
+
+use super::usage::{iso_epoch, now_secs};
+use crate::dispatch::DispatchContext;
+use crate::error::GatewayError;
+
+/// The collector rewrites every 10 s; older than this means it stopped.
+const STALE_AFTER_SECS: i64 = 60;
+
+pub(crate) async fn dispatch(ctx: &DispatchContext<'_>, id_val: &Value) -> Result<(), GatewayError> {
+    let path = ctx.needs_me_state.to_path_buf();
+    let result = tokio::task::spawn_blocking(move || convert(read(&path).as_ref(), now_secs()))
+        .await
+        .unwrap_or_else(|_| convert(None, 0));
+    ctx.session.send_json(json!({"id": id_val, "result": result})).await
+}
+
+fn read(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn str_or_null(v: &Value, key: &str) -> Value {
+    v.get(key).filter(|x| x.is_string()).cloned().unwrap_or(Value::Null)
+}
+
+fn str_or_empty(v: &Value, key: &str) -> Value {
+    json!(v.get(key).and_then(Value::as_str).unwrap_or(""))
+}
+
+fn side(v: &Value, key: &str) -> Value {
+    let o = v.get(key).unwrap_or(&Value::Null);
+    json!({"id": str_or_null(o, "id"), "title": str_or_empty(o, "title")})
+}
+
+/// Raw state file (None = missing / unreadable / bad JSON) -> wire result.
+fn convert(raw: Option<&Value>, now: i64) -> Value {
+    let Some(raw) = raw else {
+        return json!({"updatedAt": null, "stale": true, "items": []});
+    };
+    let updated_at = str_or_null(raw, "updatedAt");
+    let fresh = updated_at
+        .as_str()
+        .and_then(iso_epoch)
+        .is_some_and(|t| now - t <= STALE_AFTER_SECS);
+    let items: Vec<Value> = raw
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter(|i| i.is_object()).map(item).collect())
+        .unwrap_or_default();
+    json!({"updatedAt": updated_at, "stale": !fresh, "items": items})
+}
+
+fn item(i: &Value) -> Value {
+    json!({
+        "category": str_or_null(i, "category"),
+        "label": str_or_empty(i, "label"),
+        "workspace": side(i, "workspace"),
+        "surface": side(i, "surface"),
+        "since": str_or_null(i, "since"),
+        "summary": str_or_empty(i, "summary"),
+        "kind": str_or_null(i, "kind"),
+        "cwd": str_or_null(i, "cwd"),
+    })
+}
+
+/// Polls the state file; re-reads only when its mtime changes, recomputes staleness every tick.
+pub struct Watcher {
+    path: PathBuf,
+    /// `None` = never looked; `Some(None)` = file absent.
+    mtime: Option<Option<SystemTime>>,
+    raw: Option<Value>,
+    last: Option<(Value, bool)>,
+}
+
+impl Watcher {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, mtime: None, raw: None, last: None }
+    }
+
+    /// Returns the full `needsMe.changed` payload when `(items, stale)` differs from the last one returned.
+    /// `updatedAt` is deliberately not compared: it changes every 10 s.
+    pub fn tick(&mut self, now: i64) -> Option<Value> {
+        let mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        if self.mtime != Some(mtime) {
+            self.mtime = Some(mtime);
+            self.raw = read(&self.path);
+        }
+        let out = convert(self.raw.as_ref(), now);
+        let key = (out["items"].clone(), out["stale"] == true);
+        if self.last.as_ref() == Some(&key) {
+            return None;
+        }
+        self.last = Some(key);
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T0: &str = "2026-12-09T10:53:30.089Z";
+
+    fn t0() -> i64 {
+        iso_epoch(T0).unwrap()
+    }
+
+    fn full() -> Value {
+        json!({"version":1,"updatedAt":T0,"runMin":60,
+          "items":[{"n":1,"category":"waiting","label":"等你回覆",
+            "workspace":{"id":"FA94","ref":"workspace:1","title":"Coedit"},
+            "surface":{"id":"6184","ref":"surface:6","title":"TigerDragon"},
+            "since":"2026-12-09T10:19:02.273Z","summary":"一行摘要","notifId":null}],
+          "runningSince":{},"running":[],"workerLog":{},"notified":{}})
+    }
+
+    #[test]
+    fn parses_full_item_and_drops_internal_fields() {
+        let r = convert(Some(&full()), t0());
+        assert_eq!(r["updatedAt"], T0);
+        assert_eq!(r["stale"], false);
+        assert_eq!(
+            r["items"][0],
+            json!({"category":"waiting","label":"等你回覆",
+              "workspace":{"id":"FA94","title":"Coedit"},
+              "surface":{"id":"6184","title":"TigerDragon"},
+              "since":"2026-12-09T10:19:02.273Z","summary":"一行摘要","kind":null,"cwd":null})
+        );
+        assert_eq!(r.as_object().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn missing_fields_become_null_or_empty_and_non_objects_are_skipped() {
+        let raw = json!({"updatedAt":T0,"items":[7,{}, "x"]});
+        let r = convert(Some(&raw), t0());
+        assert_eq!(r["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            r["items"][0],
+            json!({"category":null,"label":"","workspace":{"id":null,"title":""},
+              "surface":{"id":null,"title":""},"since":null,"summary":"","kind":null,"cwd":null})
+        );
+    }
+
+    #[test]
+    fn worker_item_keeps_kind_and_cwd() {
+        let raw = json!({"updatedAt":T0,"items":[{"category":"stuck","kind":"worker","cwd":"/p","worker":"w",
+          "workspace":{"id":null,"title":"/p"},"surface":{"id":null,"title":"worker-w w"}}]});
+        let i = &convert(Some(&raw), t0())["items"][0];
+        assert_eq!((i["kind"].as_str(), i["cwd"].as_str()), (Some("worker"), Some("/p")));
+        assert!(i["workspace"]["id"].is_null() && i["surface"]["id"].is_null());
+        assert!(i.get("worker").is_none());
+    }
+
+    #[test]
+    fn unreadable_is_stale_and_empty() {
+        let r = convert(None, t0());
+        assert_eq!(r, json!({"updatedAt":null,"stale":true,"items":[]}));
+        let dir = std::env::temp_dir().join(format!("needs-me-unit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{not json").unwrap();
+        assert!(read(&bad).is_none());
+        assert!(read(&dir.join("missing.json")).is_none());
+    }
+
+    #[test]
+    fn stale_threshold() {
+        assert_eq!(convert(Some(&full()), t0() + 59)["stale"], false);
+        assert_eq!(convert(Some(&full()), t0() + 61)["stale"], true);
+        assert_eq!(convert(Some(&json!({"items":[]})), t0())["stale"], true);
+        assert_eq!(convert(Some(&json!({"updatedAt":"junk"})), t0())["stale"], true);
+    }
+
+    fn write(path: &Path, updated: &str, summary: &str) {
+        let mut v = full();
+        v["updatedAt"] = json!(updated);
+        v["items"][0]["summary"] = json!(summary);
+        std::fs::write(path, v.to_string()).unwrap();
+    }
+
+    #[test]
+    fn watcher_broadcasts_only_on_items_or_stale_change() {
+        let dir = std::env::temp_dir().join(format!("needs-me-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        write(&path, T0, "a");
+        let mut w = Watcher::new(path.clone());
+        let now = t0();
+        assert!(w.tick(now).is_some(), "first tick broadcasts");
+        assert!(w.tick(now + 5).is_none(), "nothing changed");
+        // new updatedAt, same items; force a fresh mtime
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&path, "2026-12-09T10:53:40.000Z", "a");
+        assert!(w.tick(now + 10).is_none(), "updatedAt alone is not a change");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&path, "2026-12-09T10:53:50.000Z", "b");
+        let out = w.tick(now + 20).expect("items changed");
+        assert_eq!(out["items"][0]["summary"], "b");
+        // collector stops: mtime unchanged, 61 s after the last updatedAt
+        let t = iso_epoch("2026-12-09T10:53:50.000Z").unwrap();
+        assert!(w.tick(t + 30).is_none());
+        assert_eq!(w.tick(t + 61).expect("stale flip")["stale"], true);
+        assert!(w.tick(t + 66).is_none());
+    }
+}

@@ -132,6 +132,9 @@ class TerminalViewModel : ViewModel() {
 
     private val _gatewayCapabilities = MutableStateFlow<Set<String>>(emptySet())
     val gatewayCapabilities: StateFlow<Set<String>> = _gatewayCapabilities.asStateFlow()
+    private val _needsMe = MutableStateFlow<app.cmuxpocket.needsme.NeedsMeState?>(null)
+    val needsMe: StateFlow<app.cmuxpocket.needsme.NeedsMeState?> = _needsMe.asStateFlow()
+
 
     /** Last authoritative geometry observed while this client pinned nothing. */
     private val macBasis = mutableMapOf<String, Pair<Int, Int>>()
@@ -312,6 +315,8 @@ class TerminalViewModel : ViewModel() {
                 }
             }
         }
+
+        viewModelScope.launch { wsClient.needsMeEvents.collect { applyNeedsMe(it) } }
 
         viewModelScope.launch {
             wsClient.agentCompletionEvents.collect { data ->
@@ -534,6 +539,7 @@ class TerminalViewModel : ViewModel() {
      * immediately instead of leaving the terminal on a stale screen.
      */
     fun onAppForegrounded() {
+        fetchNeedsMe()
         if (wsClient.statusFlow.value == ConnectionStatus.CONNECTED) update.autoCheck()
         val target = lastConnectionTarget ?: return
         if (manualDisconnect) return
@@ -569,6 +575,24 @@ class TerminalViewModel : ViewModel() {
             if (fresh) JsonObject(mapOf("fresh" to kotlinx.serialization.json.JsonPrimitive(true))) else JsonObject(emptyMap()),
             60_000,
         )
+
+    private fun applyNeedsMe(root: kotlinx.serialization.json.JsonElement) {
+        val parsed = app.cmuxpocket.needsme.parseNeedsMe(root)
+        if (parsed == null) Log.w(tag, "Ignoring malformed needsMe payload") else _needsMe.value = parsed
+    }
+
+    /** One-shot fetch; the gateway pushes `needsMe.changed` only while visible, so no polling. */
+    fun fetchNeedsMe() {
+        if ("needs_me.v1" !in _gatewayCapabilities.value || wsClient.statusFlow.value != ConnectionStatus.CONNECTED) return
+        viewModelScope.launch {
+            try {
+                applyNeedsMe(wsClient.callRpc("needsMe.get", JsonObject(emptyMap()), 10_000))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(tag, "needsMe.get failed", e)
+            }
+        }
+    }
 
     private fun verifyConnectionAfterForeground(target: ConnectionTarget) {
         if (foregroundProbeJob?.isActive == true) return
@@ -747,7 +771,7 @@ class TerminalViewModel : ViewModel() {
                     // The Gateway runs up to two cmux commands per answer, 3 s each.
                     callRpc = { method -> wsClient.callRpc(method, timeoutMillis = 10_000) },
                     subscribe = {
-                        wsClient.subscribeEvents(listOf("terminal.render_grid", "mobile.sync.delta", "workspace.tree", "agent.session.completed"))
+                        wsClient.subscribeEvents(listOf("terminal.render_grid", "mobile.sync.delta", "workspace.tree", "agent.session.completed", "needsMe.changed"))
                     },
                     onStep = { step ->
                         _connectionReadiness.value = _connectionReadiness.value.copy(
@@ -780,6 +804,7 @@ class TerminalViewModel : ViewModel() {
                     currentVisibility()
                         .let { wsClient.sendVisibility(it.visible, it.view, it.surfaceId) }
                     _statusMessage.value = "Ready"
+                    fetchNeedsMe()
                     _connectionReadiness.value = ConnectionReadiness(
                         step = ConnectionStep.READY,
                         started = true,
@@ -1535,6 +1560,7 @@ class TerminalViewModel : ViewModel() {
         macBasis.clear()
         macBasisInvalidUntil.clear()
         _gatewayCapabilities.value = emptySet()
+        _needsMe.value = null
         _phoneWidthStates.value = emptyMap()
     }
 

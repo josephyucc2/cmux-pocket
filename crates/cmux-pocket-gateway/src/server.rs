@@ -56,6 +56,7 @@ pub struct CmuxGateway {
     uploads_root: PathBuf,
     updates_dir: PathBuf,
     usage: Arc<UsageState>,
+    needs_me_state: PathBuf,
     priority_surfaces: Arc<Mutex<HashSet<String>>>,
     refresh_trigger: Arc<Notify>,
     shutdown_notify: Arc<Notify>,
@@ -112,7 +113,7 @@ async fn broadcast_clients(
 
     for client in client_list {
         // Backgrounded phones skip tree updates; they get one sync when they return.
-        if event_name == "workspace.tree" && !client.is_visible() {
+        if (event_name == "workspace.tree" || event_name == "needsMe.changed") && !client.is_visible() {
             continue;
         }
         if client.is_authenticated() && client.is_subscribed_to(event_name) {
@@ -140,6 +141,13 @@ fn default_quota_command() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     home.join(".local/bin/claude-quota")
+}
+
+fn default_needs_me_state() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(".local/state/cmux-needs-me/state.json")
 }
 
 impl CmuxGateway {
@@ -180,6 +188,7 @@ impl CmuxGateway {
             uploads_root: default_uploads_root(),
             updates_dir: default_updates_dir(),
             usage: Arc::new(UsageState::new(default_quota_command())),
+            needs_me_state: default_needs_me_state(),
             priority_surfaces: Arc::new(Mutex::new(HashSet::new())),
             refresh_trigger: Arc::new(Notify::new()),
             shutdown_notify: Arc::new(Notify::new()),
@@ -202,6 +211,12 @@ impl CmuxGateway {
     /// Overrides where `update.*` RPCs look for `latest.json` and the APK.
     pub fn with_updates_dir(mut self, updates_dir: PathBuf) -> Self {
         self.updates_dir = updates_dir;
+        self
+    }
+
+    /// Overrides the collector's `state.json` behind `needsMe.get`.
+    pub fn with_needs_me_state(mut self, path: PathBuf) -> Self {
+        self.needs_me_state = path;
         self
     }
 
@@ -472,6 +487,7 @@ impl CmuxGateway {
                 uploads_root: &self.uploads_root,
                 updates_dir: &self.updates_dir,
                 usage: &self.usage,
+                needs_me_state: &self.needs_me_state,
                 callbacks: self.as_ref(),
             };
 
@@ -576,11 +592,29 @@ impl CmuxGateway {
             .await;
         });
 
+        let (clients, path) = (self.clients.clone(), self.needs_me_state.clone());
+        let needs_me_handle = tokio::spawn(async move {
+            let mut watcher = crate::dispatch::needs_me::Watcher::new(path);
+            loop {
+                let (w, out) = tokio::task::spawn_blocking(move || {
+                    let out = watcher.tick(crate::dispatch::usage::now_secs());
+                    (watcher, out)
+                })
+                .await
+                .expect("needs_me watcher task");
+                watcher = w;
+                if let Some(data) = out {
+                    broadcast_clients(&clients, "needsMe.changed", data).await;
+                }
+                sleep(Duration::from_secs(5)).await;
+            }
+        });
         let stats_handle = tokio::spawn(self.stats.clone().run_rollover());
         let thumb_handle = tokio::spawn(crate::chat::files::run_thumb_pruner());
 
         let mut guard = self.tasks.lock();
         guard.push(stats_handle);
+        guard.push(needs_me_handle);
         guard.push(thumb_handle);
         guard.push(chat_handle);
         guard.push(screen_handle);

@@ -60,7 +60,9 @@ fun SessionSurfaceDrawer(
     onCloseWorkspace: ((String) -> Unit)? = null,
     onSettingsClick: () -> Unit,
     onDismissRequest: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    needsMe: app.cmuxpocket.needsme.NeedsMeState? = null,
+    onOpenNeedsMeItem: (app.cmuxpocket.needsme.NeedsMeItem) -> Unit = {},
 ) {
 
     // Open fully expanded: the half-height state hid most workspaces behind a second drag.
@@ -150,6 +152,13 @@ fun SessionSurfaceDrawer(
                     .weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                val nm = needsMe
+                if (nm != null) {
+                    val groups = app.cmuxpocket.needsme.groupNeedsMe(nm)
+                    if (groups.isNotEmpty() || nm.stale) item {
+                        NeedsMeSection(nm, groups) { item -> onOpenNeedsMeItem(item); onDismissRequest() }
+                    }
+                }
                 // Section 1: Surface cards grid
                 item {
                     Column {
@@ -593,4 +602,44 @@ private fun WorkspaceCard(
 private fun dotLabel(dot: Color, label: String) = buildAnnotatedString {
     withStyle(SpanStyle(color = dot)) { append("● ") }
     append(label)
+}
+
+@Composable
+private fun NeedsMeSection(
+    state: app.cmuxpocket.needsme.NeedsMeState,
+    groups: List<Pair<String, List<app.cmuxpocket.needsme.NeedsMeItem>>>,
+    onClick: (app.cmuxpocket.needsme.NeedsMeItem) -> Unit,
+) {
+    val now = System.currentTimeMillis()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("待處理", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = C.ink3, letterSpacing = 0.5.sp, modifier = Modifier.padding(start = 2.dp))
+        app.cmuxpocket.needsme.needsMeStaleLine(state, now)?.let { Text(it, fontSize = 12.sp, color = C.amber, modifier = Modifier.padding(start = 2.dp)) }
+        for ((title, rows) in groups) {
+            val color = when (title) {
+                "等你回覆" -> C.clay
+                "卡住" -> C.red
+                "做完待看" -> C.green
+                else -> C.amber
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 2.dp, top = 4.dp)) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color, modifier = Modifier.padding(start = 6.dp))
+            }
+            for (it in rows) {
+                val base = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.sheetRow)
+                Column(
+                    (if (it.clickable) base.clickable { onClick(it) } else base).padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        val name = if (it.clickable) "${it.workspaceTitle} / ${it.surfaceTitle}" else it.cwd ?: it.workspaceTitle
+                        Text(name, fontSize = 14.sp, color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        app.cmuxpocket.needsme.waitedMinutes(it.since, now)?.let { m ->
+                            Text("已等 $m 分", fontSize = 12.sp, color = C.ink3, modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
+                    if (it.summary.isNotBlank()) Text(it.summary, fontSize = 12.sp, color = C.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
 }

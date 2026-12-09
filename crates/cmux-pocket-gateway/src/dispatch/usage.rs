@@ -120,7 +120,7 @@ async fn run_quota(command: &Path, fresh: bool) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|_| "claude-quota 輸出不是有效的 JSON".to_string())
 }
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -162,7 +162,7 @@ fn digits(s: &str) -> Option<i64> {
 }
 
 /// `YYYY-MM-DDTHH:MM[:SS[.frac]]` + `Z` or `±HH:MM` -> epoch seconds. Never panics (ASCII only).
-fn iso_epoch(s: &str) -> Option<i64> {
+pub(crate) fn iso_epoch(s: &str) -> Option<i64> {
     if !s.is_ascii() {
         return None;
     }

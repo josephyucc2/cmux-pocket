@@ -635,6 +635,8 @@ fun CmuxApp(
             onDismiss = { showUsage = false },
         )
     }
+    val needsMe by viewModel.needsMe.collectAsState()
+    val needsMeOn = gatewayCapabilities.contains("needs_me.v1")
     val chatScreen: @Composable () -> Unit = {
         ChatScreen(
             actions = viewModel.chat,
@@ -643,6 +645,7 @@ fun CmuxApp(
             onOpenDrawer = { showSessionSurfaceDrawer = true },
             onShowTerminal = { viewModel.setChatMode(false) },
             onOpenUsage = if (gatewayCapabilities.contains("usage.v1")) ({ showUsage = true }) else null,
+            needsMeBadge = if (needsMeOn) app.cmuxpocket.needsme.needsMeBadge(needsMe) else null,
         )
     }
 
@@ -1100,6 +1103,16 @@ fun CmuxApp(
                 onRenameWorkspace = { ws -> renamingWorkspace = ws },
                 onCloseWorkspace = { key -> requestCloseWorkspace(key) },
                 onSettingsClick = { showSettingsDialog = true },
+                needsMe = if (needsMeOn) needsMe else null,
+                onOpenNeedsMeItem = { item ->
+                    val hit = item.surfaceId?.let { app.cmuxpocket.needsme.locateNeedsMeSurface(workspaces, it) }
+                    if (hit != null) {
+                        viewModel.navigateToSurface(hit.first, hit.second)
+                        viewModel.setChatMode(true)
+                    } else {
+                        Toast.makeText(context, "cmux 裡找不到這個分頁", Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onDismissRequest = { showSessionSurfaceDrawer = false }
             )
         }
