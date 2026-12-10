@@ -15,15 +15,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -274,11 +275,13 @@ internal fun SlashMenu(matches: List<SlashCommand>, modifier: Modifier, onPick: 
     val shape = RoundedCornerShape(22.dp)
     // Bottom padding is a transparent gap: the conversation shows through, as in the Claude app.
     Box(modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).fillMaxWidth()) {
-        Column(
-            Modifier.fillMaxWidth().clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.menuLine, shape)
-                .heightIn(max = 260.dp).verticalScroll(remember(matches) { ScrollState(0) }).padding(vertical = 8.dp),
+        LazyColumn(
+            Modifier.fillMaxWidth().clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.menuLine, shape).heightIn(max = 260.dp),
+            // A new filter starts at the top again.
+            state = remember(matches) { LazyListState() },
+            contentPadding = PaddingValues(vertical = 8.dp),
         ) {
-            matches.forEach { cmd ->
+            items(matches) { cmd ->
                 Column(
                     Modifier.fillMaxWidth().clickable(role = Role.Button) { onPick(cmd) }.padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),

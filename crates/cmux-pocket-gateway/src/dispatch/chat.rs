@@ -88,7 +88,7 @@ pub(crate) async fn dispatch(
             let cwd = session.as_ref().and_then(|s| s.cwd.clone().or_else(|| s.launch_working_directory.clone()));
             let account = session
                 .as_ref()
-                .and_then(|s| Path::new(&s.transcript_path).ancestors().nth(3).map(Path::to_path_buf))
+                .and_then(|s| chat::commands::account_of(Path::new(&s.transcript_path)))
                 .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
                 .unwrap_or_default();
             let found = tokio::task::spawn_blocking(move || chat::commands::commands(cwd.as_deref().map(Path::new), &account)).await;

@@ -67,15 +67,33 @@ const BUILTINS: [(&str, &str); 27] = [
 type Key = (Option<PathBuf>, PathBuf);
 static CACHE: LazyLock<Mutex<HashMap<Key, (Instant, Vec<SlashCommand>)>>> = LazyLock::new(Default::default);
 
+/// One scan at a time: clients that miss the cache together wait for the first one's result.
+static SCAN: Mutex<()> = parking_lot::const_mutex(());
+
+/// The Claude config dir owning `<account>/projects/<project>/<session>.jsonl`; None for any other shape.
+pub fn account_of(transcript: &Path) -> Option<PathBuf> {
+    let projects = transcript.ancestors().nth(2)?;
+    if projects.file_name()? != std::ffi::OsStr::new("projects") {
+        return None;
+    }
+    projects.parent().map(Path::to_path_buf)
+}
+
 /// `scan`, remembered for 60 s: the menu opens on every "/" and the scan hits the disk.
 pub fn commands(cwd: Option<&Path>, account: &Path) -> Vec<SlashCommand> {
-    let key = (cwd.map(Path::to_path_buf), account.to_path_buf());
-    if let Some((at, v)) = CACHE.lock().get(&key) {
-        if at.elapsed() < CACHE_TTL {
-            return v.clone();
-        }
+    cached((cwd.map(Path::to_path_buf), account.to_path_buf()), || scan(cwd, account))
+}
+
+fn cached(key: Key, scan: impl FnOnce() -> Vec<SlashCommand>) -> Vec<SlashCommand> {
+    let hit = |key: &Key| CACHE.lock().get(key).filter(|(at, _)| at.elapsed() < CACHE_TTL).map(|(_, v)| v.clone());
+    if let Some(v) = hit(&key) {
+        return v;
     }
-    let v = scan(cwd, account);
+    let _scan = SCAN.lock();
+    if let Some(v) = hit(&key) {
+        return v;
+    }
+    let v = scan();
     let mut cache = CACHE.lock();
     cache.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
     cache.insert(key, (Instant::now(), v.clone()));
@@ -202,6 +220,10 @@ fn enabled_plugins(account: &Path) -> Vec<(String, PathBuf)> {
 }
 
 fn read_head(path: &Path) -> Option<String> {
+    // Regular files only: opening a FIFO named SKILL.md would block the scan.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut buf = Vec::new();
     std::fs::File::open(path).ok()?.take(MAX_READ).read_to_end(&mut buf).ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())
@@ -284,6 +306,41 @@ mod tests {
 
     fn find<'a>(v: &'a [SlashCommand], name: &str) -> Option<&'a SlashCommand> {
         v.iter().find(|c| c.name == name)
+    }
+
+    #[test]
+    fn account_dir_needs_the_projects_layout() {
+        assert_eq!(account_of(Path::new("/u/.claude-b/projects/-p/s.jsonl")), Some(PathBuf::from("/u/.claude-b")));
+        assert_eq!(account_of(Path::new("/u/.claude/other/-p/s.jsonl")), None);
+        assert_eq!(account_of(Path::new("-p/s.jsonl")), None);
+    }
+
+    #[test]
+    fn concurrent_misses_scan_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let key: Key = (None, PathBuf::from(format!("/nonexistent/cmux-pocket-cache-{}", std::process::id())));
+        let scans = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    cached(key.clone(), || {
+                        scans.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(50));
+                        Vec::new()
+                    })
+                });
+            }
+        });
+        assert_eq!(scans.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn fifo_skill_is_skipped() {
+        let t = Tmp::new("fifo");
+        fs::create_dir_all(t.0.join("acct/skills/pipe")).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(t.0.join("acct/skills/pipe/SKILL.md")).status().unwrap();
+        assert!(made.success());
+        assert!(find(&scan(None, &t.0.join("acct")), "pipe").is_none());
     }
 
     #[test]
