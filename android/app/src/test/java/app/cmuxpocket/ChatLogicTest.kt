@@ -21,6 +21,21 @@ class ChatLogicTest {
     private fun result(id: String, forTool: String, ok: Boolean = true, t: String = "out") =
         ChatItem(id, "tool_result", toolId = "t-$forTool", ok = ok, text = t, lines = 1)
 
+    @Test fun slashMenuListsPrefixMatchesThenNamesContainingTheQuery() {
+        val cmds = listOf("pr-comments", "copy", "help", "compact").map { SlashCommand(it, "") }
+        assertEquals(listOf("copy", "compact", "pr-comments"), slashMatches("/co", cmds).map { it.name })
+        assertEquals(listOf("copy", "compact", "pr-comments"), slashMatches("/CO", cmds).map { it.name })
+        assertEquals(cmds, slashMatches("/", cmds))
+        val co = slashMatches("/co").map { it.name }
+        assertTrue(co.containsAll(listOf("compact", "copy", "context")) && co.all { it.startsWith("co") })
+    }
+
+    @Test fun slashMenuClosesWithoutAMatchOrAfterAWord() {
+        listOf("", "co", "hi /co", "/zzz", "//co", "/compact ", "/co\n", " /co").forEach {
+            assertTrue(it, slashMatches(it).isEmpty())
+        }
+    }
+
     @Test fun foldedPromptCannotBeAnswered() {
         val long = (1..PROMPT_BODY_LINES + 1).joinToString("\n") { "line $it" }
         assertFalse(promptAnswerable(long, expanded = false))

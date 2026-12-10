@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -38,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -65,6 +68,7 @@ import app.cmuxpocket.chat.ChatActions
 import app.cmuxpocket.chat.ChatAttachment
 import app.cmuxpocket.chat.ChatUiState
 import app.cmuxpocket.chat.ComposerButtons
+import app.cmuxpocket.chat.SlashCommand
 import app.cmuxpocket.chat.composerButtons
 import app.cmuxpocket.chat.composerExpanded
 import app.cmuxpocket.chat.isImagePath
@@ -261,6 +265,35 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
         )
         // The Claude app keeps 8dp above the navigation bar, 16dp above the keyboard.
         Spacer(Modifier.layout { _, _ -> layout(0, lerp(8.dp, 16.dp, expansion.value).roundToPx()) {} })
+    }
+}
+
+private val SLASH_ROW = 50.dp
+
+/** Commands matching the draft, as wide as the composer and right above it (Claude app style); a tap fills one in. */
+@Composable
+internal fun SlashMenu(matches: List<SlashCommand>, modifier: Modifier, onPick: (SlashCommand) -> Unit) {
+    if (matches.isEmpty()) return
+    val shape = RoundedCornerShape(16.dp)
+    Column(modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)
+                .heightIn(max = SLASH_ROW * 6 + 8.dp).verticalScroll(remember(matches) { ScrollState(0) }).padding(4.dp),
+        ) {
+            matches.forEachIndexed { i, cmd ->
+                Column(
+                    Modifier.fillMaxWidth().heightIn(min = SLASH_ROW).clip(RoundedCornerShape(12.dp))
+                        .background(if (i == 0) ChatColors.sheetRowSelected else Color.Transparent)
+                        .clickable(role = Role.Button) { onPick(cmd) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text("/${cmd.name}", color = ChatColors.ink, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(cmd.description, color = ChatColors.ink3, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        // Opaque gap: no message shows between the menu and the composer.
+        Spacer(Modifier.fillMaxWidth().height(6.dp).background(ChatColors.bg))
     }
 }
 

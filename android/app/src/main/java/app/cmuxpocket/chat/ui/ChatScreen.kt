@@ -72,6 +72,7 @@ import app.cmuxpocket.chat.PROMPT_BODY_LINES
 import app.cmuxpocket.chat.finishedReplyKeys
 import app.cmuxpocket.chat.promptAnswerable
 import app.cmuxpocket.chat.replyFooterKeys
+import app.cmuxpocket.chat.slashMatches
 import app.cmuxpocket.chat.toolLabel
 import app.cmuxpocket.chat.toolTextTruncated
 import app.cmuxpocket.ui.SurfaceAgentStatus
@@ -237,6 +238,11 @@ fun ChatScreen(
                 Alignment.Center,
             ) { Icon(ChatIcons.Down, stringResource(R.string.chat_to_bottom), tint = ChatColors.ink, modifier = Modifier.size(16.dp)) }
         }
+        // Drawn over the messages, not inside the composer: typing must not resize the composer and move the list.
+        if (!state.awaitingChoice) SlashMenu(
+            remember(state.draft) { slashMatches(state.draft) },
+            Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -composerPx) },
+        ) { actions.setDraft("/${it.name} ") }
         if (mcpOpen) ChatMcpSheet(state, actions) { mcpOpen = false }
         ChatComposer(state, actions, Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }.navigationBarsPadding())
         preview?.let { ChatPreviewOverlay(it, actions) { preview = null } }

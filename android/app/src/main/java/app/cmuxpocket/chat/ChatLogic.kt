@@ -304,6 +304,48 @@ fun modelLabel(id: String): String {
 /** One-line pill when idle and empty, card with the model row otherwise. */
 fun composerExpanded(focused: Boolean, text: String, attachments: Int): Boolean = focused || text.isNotEmpty() || attachments > 0
 
+/** A Claude Code command for the composer's "/" menu; [name] has no slash. */
+data class SlashCommand(val name: String, val description: String)
+
+// shortcut: Claude Code's built-in commands typed by hand (no /exit, /login, /logout); custom commands and skills need a Gateway list.
+val SLASH_COMMANDS = listOf(
+    SlashCommand("add-dir", "新增可存取的工作目錄"),
+    SlashCommand("agents", "管理子 agent"),
+    SlashCommand("clear", "清除對話，從頭開始"),
+    SlashCommand("compact", "壓縮對話只留摘要，可附上要保留的重點"),
+    SlashCommand("config", "開啟設定"),
+    SlashCommand("context", "顯示 context 用量"),
+    SlashCommand("copy", "把 Claude 上一則回覆複製到 Mac 剪貼簿"),
+    SlashCommand("cost", "顯示這次對話的花費與時間"),
+    SlashCommand("doctor", "檢查 Claude Code 的安裝與設定"),
+    SlashCommand("effort", "設定思考強度"),
+    SlashCommand("export", "匯出對話"),
+    SlashCommand("help", "說明與所有指令"),
+    SlashCommand("hooks", "管理 hook"),
+    SlashCommand("init", "產生這個專案的 CLAUDE.md"),
+    SlashCommand("mcp", "管理 MCP 伺服器"),
+    SlashCommand("memory", "編輯 CLAUDE.md 記憶檔"),
+    SlashCommand("model", "切換模型"),
+    SlashCommand("permissions", "管理工具權限規則"),
+    SlashCommand("plugin", "管理外掛"),
+    SlashCommand("release-notes", "看版本更新內容"),
+    SlashCommand("resume", "接續之前的對話"),
+    SlashCommand("review", "審查 pull request"),
+    SlashCommand("rewind", "倒回先前的對話或程式碼"),
+    SlashCommand("security-review", "對目前分支的修改做安全審查"),
+    SlashCommand("status", "顯示版本、模型與帳號"),
+    SlashCommand("statusline", "設定狀態列"),
+    SlashCommand("usage", "顯示方案用量與額度"),
+)
+
+/** The "/" menu for [draft]: names starting with what follows the slash, then names containing it. Empty closes the menu. */
+fun slashMatches(draft: String, commands: List<SlashCommand> = SLASH_COMMANDS): List<SlashCommand> {
+    if (!draft.startsWith("/") || draft.any(Char::isWhitespace)) return emptyList()
+    val q = draft.substring(1)
+    val (prefix, rest) = commands.partition { it.name.startsWith(q, ignoreCase = true) }
+    return prefix + rest.filter { it.name.contains(q, ignoreCase = true) }
+}
+
 enum class ComposerButtons { SEND, STOP, STOP_AND_SEND }
 
 /** While Claude works the send button is the stop button; once there is something to queue, both are needed. */
