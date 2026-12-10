@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use cmux_pocket_cmux::CmuxBackend;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use super::usage::{iso_epoch, now_secs};
 use crate::dispatch::DispatchContext;
@@ -93,7 +93,7 @@ fn alert_key(i: &Value) -> Option<String> {
 
 fn alertable(i: &Value, now: i64) -> bool {
     match i["category"].as_str() {
-        Some("stuck") => true,
+        Some("stuck" | "done" | "long") => true,
         Some("waiting") => i["since"]
             .as_str()
             .and_then(iso_epoch)
@@ -123,6 +123,8 @@ fn alert_round(items: &[Value], now: i64, notified: &mut HashSet<String>) -> Opt
     }
     let mut live: Vec<&String> = notified.iter().collect();
     live.sort();
+    let cats: Vec<&str> = fresh.iter().map(|w| w["category"].as_str().unwrap_or("?")).collect();
+    info!(fresh = fresh.len(), live = live.len(), categories = ?cats, "needsMe.alert");
     Some(json!({"fresh": fresh, "live": live}))
 }
 
@@ -401,6 +403,20 @@ mod tests {
         assert!(alert_round(&[w2.clone(), st.clone()], t + 400, &mut n).is_none());
         let a = alert_round(&[w2, st], t + 480, &mut n).unwrap();
         assert_eq!(a["fresh"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn done_and_long_alert_immediately() {
+        let mut n = HashSet::new();
+        let t = iso_epoch("2026-12-09T10:00:00.000Z").unwrap();
+        let d = it("done", Some("S3"), "2026-12-09T10:00:00.000Z");
+        let l = it("long", Some("S4"), "2026-12-09T10:00:00.000Z");
+        let w = it("waiting", Some("S1"), "2026-12-09T10:00:00.000Z");
+        let a = alert_round(&[d, l, w.clone()], t, &mut n).unwrap();
+        let cats: Vec<&str> = a["fresh"].as_array().unwrap().iter().map(|i| i["category"].as_str().unwrap()).collect();
+        assert_eq!(cats, ["done", "long"]);
+        assert!(alert_round(&[w.clone()], t + 179, &mut n).is_some_and(|a| a["fresh"].as_array().unwrap().is_empty()));
+        assert_eq!(alert_round(&[w], t + 180, &mut n).unwrap()["fresh"][0]["category"], "waiting");
     }
 
     #[test]

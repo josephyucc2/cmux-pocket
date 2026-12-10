@@ -69,10 +69,6 @@
     <string name="stage_syncing">正在与 cmux 主机同步…</string>
 
     <!-- Notifications and foreground service -->
-    <string name="notif_channel_name">Agent 完成提醒</string>
-    <string name="notif_channel_desc">来自 cmux 的 Agent 完成提醒</string>
-    <string name="notif_alert_channel_name">待处理提醒</string>
-    <string name="notif_alert_channel_desc">等你回复或卡住的 cmux 事项</string>
     <string name="notif_alert_waited">已等 %1$d 分</string>
     <string name="notif_agent_fallback">Agent</string>
     <string name="notif_task_complete">%1$s 任务已完成</string>
@@ -132,6 +128,15 @@
     <string name="settings_notif_vibrate_desc">仅在 cmux Pocket 前台时生效。其他会话完成时改为在顶部弹出提示胶囊。</string>
     <string name="settings_notif_on">已开启</string>
     <string name="settings_notif_off">已关闭</string>
+    <string name="notif_kind_completion">任务完成</string>
+    <string name="notif_kind_waiting">等你回复</string>
+    <string name="notif_kind_stuck">卡住</string>
+    <string name="notif_kind_done">做完待看</string>
+    <string name="notif_kind_long">跑太久</string>
+    <string name="settings_notif_kinds">弹出通知</string>
+    <string name="settings_notif_while_foreground">App 开着时也弹通知</string>
+    <string name="settings_notif_while_foreground_desc">关闭时，cmux Pocket 在前台只显示应用内提示和抽屉角标。</string>
+    <string name="settings_notif_system">系统通知设置</string>
 
     <!-- Settings · General -->
     <string name="settings_theme_mode_title">应用主题模式</string>

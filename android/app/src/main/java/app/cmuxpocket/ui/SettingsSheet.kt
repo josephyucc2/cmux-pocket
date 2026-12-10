@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,6 +117,8 @@ fun SettingsScreen(
     var showKeyboardPicker by rememberSaveable { mutableStateOf(false) }
     var isDiagnosticsEnabled by remember { mutableStateOf(settingsManager.isDiagnosticsEnabled) }
     var vibrateOnSessionComplete by remember { mutableStateOf(settingsManager.vibrateOnSessionComplete) }
+    var notifKinds by remember { mutableStateOf(app.cmuxpocket.NotifKind.entries.associateWith(settingsManager::isNotifEnabled)) }
+    var notifWhileForeground by remember { mutableStateOf(settingsManager.notifWhileForeground) }
     var floatingWindowEnabled by remember { mutableStateOf(settingsManager.floatingWindowEnabled) }
     var floatingWindowAutoEnter by remember { mutableStateOf(settingsManager.floatingWindowAutoEnter) }
     var pipAspectRatio by remember { mutableStateOf(settingsManager.pipAspectRatio) }
@@ -454,6 +457,16 @@ fun SettingsScreen(
                                 onToggleVibrate = {
                                     vibrateOnSessionComplete = it
                                     settingsManager.vibrateOnSessionComplete = it
+                                },
+                                kindEnabled = notifKinds,
+                                onToggleKind = { kind, on ->
+                                    notifKinds = notifKinds + (kind to on)
+                                    settingsManager.setNotifEnabled(kind, on)
+                                },
+                                whileForeground = notifWhileForeground,
+                                onToggleWhileForeground = {
+                                    notifWhileForeground = it
+                                    settingsManager.notifWhileForeground = it
                                 }
                             )
                         }
@@ -1686,46 +1699,124 @@ fun DiagnosticsSection(
 @Composable
 fun NotificationsSection(
     isVibrateEnabled: Boolean,
-    onToggleVibrate: (Boolean) -> Unit
+    onToggleVibrate: (Boolean) -> Unit,
+    kindEnabled: Map<app.cmuxpocket.NotifKind, Boolean>,
+    onToggleKind: (app.cmuxpocket.NotifKind, Boolean) -> Unit,
+    whileForeground: Boolean,
+    onToggleWhileForeground: (Boolean) -> Unit
 ) {
     val theme = CmuxTheme.colors
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = theme.cardBg)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    var block by remember { mutableStateOf<app.cmuxpocket.NotificationDelivery?>(null) }
+    // Re-checked on every resume so the hint clears after the user fixes it in system settings.
+    LaunchedEffect(kindEnabled) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            block = app.cmuxpocket.NotifKind.entries.filter { kindEnabled[it] == true }.firstNotNullOfOrNull {
+                app.cmuxpocket.AgentCompletionNotifications.blockedReason(context, it.channelId)
+            }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = theme.cardBg)
         ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f, fill = false)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                SettingsIconTile(icon = Icons.Default.Vibration)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(stringResource(R.string.settings_notif_vibrate), fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = theme.onContainer)
-                    Text(stringResource(R.string.settings_notif_vibrate_desc), fontSize = 11.5.sp, color = theme.onContainerMuted)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    SettingsIconTile(icon = Icons.Default.Vibration)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(stringResource(R.string.settings_notif_vibrate), fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = theme.onContainer)
+                        Text(stringResource(R.string.settings_notif_vibrate_desc), fontSize = 11.5.sp, color = theme.onContainerMuted)
+                    }
                 }
-            }
 
-            Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
-            Switch(
-                checked = isVibrateEnabled,
-                onCheckedChange = onToggleVibrate,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = theme.onPrimary,
-                    checkedTrackColor = theme.accentGreen,
-                    uncheckedThumbColor = theme.onSurfaceVariant,
-                    uncheckedTrackColor = theme.surfaceVariant
+                Switch(
+                    checked = isVibrateEnabled,
+                    onCheckedChange = onToggleVibrate,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = theme.onPrimary,
+                        checkedTrackColor = theme.accentGreen,
+                        uncheckedThumbColor = theme.onSurfaceVariant,
+                        uncheckedTrackColor = theme.surfaceVariant
+                    )
                 )
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = theme.cardBg)
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                Text(stringResource(R.string.settings_notif_kinds), fontSize = 12.sp, color = theme.onContainerMuted, modifier = Modifier.padding(vertical = 6.dp))
+                app.cmuxpocket.NotifKind.entries.forEach { kind ->
+                    NotifSwitchRow(stringResource(kind.labelRes), null, kindEnabled[kind] == true) { onToggleKind(kind, it) }
+                }
+                HorizontalDivider(color = theme.divider, modifier = Modifier.padding(vertical = 4.dp))
+                NotifSwitchRow(
+                    stringResource(R.string.settings_notif_while_foreground),
+                    stringResource(R.string.settings_notif_while_foreground_desc),
+                    whileForeground,
+                    onToggleWhileForeground
+                )
+            }
+        }
+        block?.let {
+            Text(
+                stringResource(if (it == app.cmuxpocket.NotificationDelivery.PERMISSION_DENIED) R.string.notif_blocked_permission else R.string.notif_blocked_channel),
+                fontSize = 12.sp,
+                color = theme.accentRed
             )
         }
+        OutlinedButton(
+            onClick = {
+                val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                runCatching { context.startActivity(intent) }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(R.string.settings_notif_system), fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun NotifSwitchRow(title: String, desc: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val theme = CmuxTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 14.sp, color = theme.onContainer)
+            desc?.let { Text(it, fontSize = 11.5.sp, color = theme.onContainerMuted) }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = theme.onPrimary,
+                checkedTrackColor = theme.accentGreen,
+                uncheckedThumbColor = theme.onSurfaceVariant,
+                uncheckedTrackColor = theme.surfaceVariant
+            )
+        )
     }
 }
 

@@ -72,10 +72,6 @@
     <string name="stage_syncing">Syncing with cmux host…</string>
 
     <!-- Notifications and foreground service -->
-    <string name="notif_channel_name">Agent completions</string>
-    <string name="notif_channel_desc">Completed agent turns from cmux</string>
-    <string name="notif_alert_channel_name">Needs attention</string>
-    <string name="notif_alert_channel_desc">Items waiting for you or stuck in cmux</string>
     <string name="notif_alert_waited">Waited %1$d min</string>
     <string name="notif_agent_fallback">Agent</string>
     <string name="notif_task_complete">%1$s task complete</string>
@@ -135,6 +131,15 @@
     <string name="settings_notif_vibrate_desc">Only while cmux Pocket is open. Other sessions finishing show a capsule at the top instead.</string>
     <string name="settings_notif_on">On</string>
     <string name="settings_notif_off">Off</string>
+    <string name="notif_kind_completion">Task complete</string>
+    <string name="notif_kind_waiting">Waiting for your reply</string>
+    <string name="notif_kind_stuck">Stuck</string>
+    <string name="notif_kind_done">Done, not yet viewed</string>
+    <string name="notif_kind_long">Running too long</string>
+    <string name="settings_notif_kinds">Pop-up notifications</string>
+    <string name="settings_notif_while_foreground">Notify while the app is open</string>
+    <string name="settings_notif_while_foreground_desc">Off: while cmux Pocket is on screen, only the in-app capsule and drawer badge show.</string>
+    <string name="settings_notif_system">System notification settings</string>
 
     <!-- Settings · General -->
     <string name="settings_theme_mode_title">App theme mode</string>

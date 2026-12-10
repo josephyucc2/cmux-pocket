@@ -26,21 +26,19 @@ enum class NotificationDelivery {
 }
 
 object AgentCompletionNotifications {
-    private const val channelId = "agent-completions"
+    private val channelId = NotifKind.COMPLETION.channelId
     private const val groupPrefix = "agent-completions:"
     const val extraWorkspaceId = "app.cmuxpocket.extra.WORKSPACE_ID"
     const val extraSurfaceId = "app.cmuxpocket.extra.SURFACE_ID"
 
-    fun createChannel(context: Context) {
+    /** Creates one heads-up channel per [NotifKind] and drops the old IMPORTANCE_DEFAULT ones. */
+    fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val channel = NotificationChannel(
-            channelId,
-            context.getString(R.string.notif_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = context.getString(R.string.notif_channel_desc)
-        }
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        NotifKind.legacyChannelIds.forEach(manager::deleteNotificationChannel)
+        manager.createNotificationChannels(NotifKind.entries.map {
+            NotificationChannel(it.channelId, context.getString(it.labelRes), NotificationManager.IMPORTANCE_HIGH)
+        })
     }
 
     /**
@@ -73,7 +71,7 @@ object AgentCompletionNotifications {
         completion: AgentSessionCompleted,
         targetLabel: String? = null
     ): NotificationDelivery {
-        createChannel(context)
+        createChannels(context)
         blockedReason(context)?.let { return it }
 
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -102,7 +100,7 @@ object AgentCompletionNotifications {
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             // One group per surface: Android otherwise bundles every completion (plus the keep-alive
             // notification) under an auto-summary whose tap cannot carry a surface target.
             .setGroup("$groupPrefix${completion.surfaceId}")

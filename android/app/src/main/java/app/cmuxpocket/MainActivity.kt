@@ -90,8 +90,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         getSystemService(ConnectivityManager::class.java)
             .registerDefaultNetworkCallback(networkCallback, Handler(Looper.getMainLooper()))
-        AgentCompletionNotifications.createChannel(this)
-        NeedsMeAlertNotifications.createChannel(this)
+        AgentCompletionNotifications.createChannels(this)
         requestNotificationPermissionIfNeeded()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
@@ -100,7 +99,8 @@ class MainActivity : ComponentActivity() {
                     // capsule; a system notification on top of that would double the alert.
                     // Picture-in-picture and multi-window stay STARTED while the user is
                     // elsewhere, so they take the system notification path too.
-                    if (normalForeground) return@collect
+                    if (normalForeground && !settingsManager.notifWhileForeground) return@collect
+                    if (!settingsManager.isNotifEnabled(NotifKind.COMPLETION)) return@collect
                     val delivery = AgentCompletionNotifications.show(
                         this@MainActivity,
                         completion,
@@ -120,11 +120,12 @@ class MainActivity : ComponentActivity() {
                         postedAlertKeys.remove(it)
                     }
                     // The drawer badge already shows these while the app is on screen.
-                    if (normalForeground) return@collect
+                    if (normalForeground && !settingsManager.notifWhileForeground) return@collect
                     for ((key, item) in alert.fresh) {
+                        val kind = needsMeNotifKind(item.category, settingsManager::isNotifEnabled) ?: continue
                         val target = item.surfaceId?.takeIf { item.clickable }
                             ?.let { locateNeedsMeSurface(viewModel.workspaces.value, it) }
-                        val delivery = NeedsMeAlertNotifications.show(this@MainActivity, key, item, target)
+                        val delivery = NeedsMeAlertNotifications.show(this@MainActivity, kind, key, item, target)
                         if (delivery == NotificationDelivery.DELIVERED) postedAlertKeys.add(key)
                         else notificationBlock = delivery
                     }

@@ -88,6 +88,16 @@ class SettingsManager(context: Context) {
         get() = prefs.getBoolean(KEY_VIBRATE_ON_SESSION_COMPLETE, true)
         set(value) = prefs.edit().putBoolean(KEY_VIBRATE_ON_SESSION_COMPLETE, value).apply()
 
+    fun isNotifEnabled(kind: app.cmuxpocket.NotifKind): Boolean = prefs.getBoolean(kind.prefKey, kind.defaultOn)
+
+    fun setNotifEnabled(kind: app.cmuxpocket.NotifKind, enabled: Boolean) =
+        prefs.edit().putBoolean(kind.prefKey, enabled).apply()
+
+    /** Post system notifications even while the app is the normal foreground (off = in-app feedback only). */
+    var notifWhileForeground: Boolean
+        get() = prefs.getBoolean(KEY_NOTIF_WHILE_FOREGROUND, false)
+        set(value) = prefs.edit().putBoolean(KEY_NOTIF_WHILE_FOREGROUND, value).apply()
+
     var isDiagnosticsEnabled: Boolean
         get() = prefs.getBoolean(KEY_DIAGNOSTICS_ENABLED, false)
         set(value) {
@@ -285,6 +295,7 @@ class SettingsManager(context: Context) {
         private const val KEY_ACTIVE_PROFILE = "active_profile_id"
         private const val KEY_DIAGNOSTICS_ENABLED = "diagnostics_enabled"
         private const val KEY_VIBRATE_ON_SESSION_COMPLETE = "vibrate_on_session_complete"
+        private const val KEY_NOTIF_WHILE_FOREGROUND = "notif_while_foreground"
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         private const val KEY_FLOATING_WINDOW_ENABLED = "floating_window_enabled"
