@@ -240,7 +240,7 @@ fun ChatScreen(
         }
         // Drawn over the messages, not inside the composer: typing must not resize the composer and move the list.
         if (!state.awaitingChoice) SlashMenu(
-            remember(state.draft) { slashMatches(state.draft) },
+            remember(state.draft, state.slashCommands) { slashMatches(state.draft, state.slashCommands) },
             Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -composerPx) },
         ) { actions.setDraft("/${it.name} ") }
         if (mcpOpen) ChatMcpSheet(state, actions) { mcpOpen = false }

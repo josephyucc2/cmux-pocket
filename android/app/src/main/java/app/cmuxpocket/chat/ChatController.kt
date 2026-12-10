@@ -24,6 +24,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -69,6 +70,8 @@ private class SurfaceChat {
     var answering = false
     var model: String? = null
     var effort: String? = null
+    /** From `chat.commands`; null until fetched (or on an old Gateway). */
+    var commands: List<SlashCommand>? = null
     /** settings.json "model" of the account (may carry [1m]); transcript ids never do. */
     var defaultModel: String? = null
     // One lock per surface: a long MCP reconnect on one must not block the others.
@@ -163,7 +166,10 @@ class ChatController(
         if (!active || changed || !wasActive || needs != wasNeeds) { promptJob?.cancel(); promptJob = null }
         if (active && surfaceId != null) {
             // The unwatch must land before the next chat.history, or it would cancel the new watch.
-            if (loadJob == null) loadJob = scope.launch { unwatchJob?.join(); loadLoop(surfaceId) }
+            if (loadJob == null) {
+                loadJob = scope.launch { unwatchJob?.join(); loadLoop(surfaceId) }
+                scope.launch { fetchCommands(surfaceId) }
+            }
             // [send] can discover a menu before the agent state catches up, so follow either signal.
             if (promptJob == null) promptJob = scope.launch {
                 while (true) {
@@ -233,6 +239,16 @@ class ChatController(
         s.rows = buildChatRows(s.items, status, s.pending.map { it.text })
     }
 
+    /** Once per opened conversation; an old Gateway has no method, so the fallback list stays. */
+    private suspend fun fetchCommands(sid: String) {
+        try {
+            val list = json.decodeFromJsonElement<List<SlashCommand>>(callRpc("chat.commands", buildJsonObject { put("surface_id", sid) }, 10_000).jsonObject["commands"] ?: return)
+            if (list.isEmpty()) return
+            chatOf(sid).commands = list
+            if (sid == cur) publish()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {}
+    }
+
     private fun publish() {
         val sid = cur
         val s = sid?.let { surfaces[it] }
@@ -241,7 +257,7 @@ class ChatController(
             awaitingChoice = s.awaiting, prompt = s.prompt, answering = s.answering, draft = s.draft,
             attachments = s.attachments, sending = s.sending, error = error,
             canSendNow = canSendNow(status, s.awaiting, s.pending.map { it.queued }), sendingNow = s.sendingNow,
-            model = s.model, effort = s.effort, defaultModel = s.defaultModel, slashBusy = s.modelBusy || s.mcp.busy, mode = s.mode, unsupportedModes = s.unsupportedModes,
+            model = s.model, effort = s.effort, defaultModel = s.defaultModel, slashBusy = s.modelBusy || s.mcp.busy, slashCommands = s.commands ?: SLASH_COMMANDS, mode = s.mode, unsupportedModes = s.unsupportedModes,
             modelBusy = s.modelBusy, modelError = s.modelError, modelApplied = s.modelApplied, mcp = s.mcp,
         )
     }

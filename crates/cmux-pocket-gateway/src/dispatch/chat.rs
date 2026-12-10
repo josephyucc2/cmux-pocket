@@ -5,7 +5,7 @@ use base64::Engine;
 use cmux_pocket_cmux::{CmuxError, TerminalInputKind};
 use cmux_pocket_protocol::rpc::{CODE_BACKEND_UNAVAILABLE, CODE_INVALID_PARAMS};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::chat::files::{self, MAX_UPLOAD_BYTES};
 use crate::chat::{self, menu, mode, slash};
@@ -82,6 +82,18 @@ pub(crate) async fn dispatch(
             Err(e) => backend_fail(ctx, id_val, e).await,
         },
         "chat.answer" => answer(ctx, id_val, surface_id, params).await,
+        "chat.commands" => {
+            // Scanning must never fail the menu: no session just means built-ins + the default account.
+            let session = chat::lookup_session(ctx.backend, ctx.identity, surface_id).await.ok().flatten();
+            let cwd = session.as_ref().and_then(|s| s.cwd.clone().or_else(|| s.launch_working_directory.clone()));
+            let account = session
+                .as_ref()
+                .and_then(|s| Path::new(&s.transcript_path).ancestors().nth(3).map(Path::to_path_buf))
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
+                .unwrap_or_default();
+            let found = tokio::task::spawn_blocking(move || chat::commands::commands(cwd.as_deref().map(Path::new), &account)).await;
+            ok(ctx, id_val, json!({"commands": found.unwrap_or_default()})).await
+        }
         "chat.mode.get" => match mode::get_mode(ctx.backend, surface_id).await {
             Ok(state) => ok(ctx, id_val, json!({"mode": state.map(|s| s.mode)})).await,
             Err(e) => backend_fail(ctx, id_val, e).await,

@@ -17,6 +17,8 @@ object ChatColors {
     val bubble = Color(0xFF0D0D0D)
     /** Raised surfaces: input box, code blocks, cards. */
     val composer = Color(0xFF20201E)
+    /** Faint frame of the "/" menu. */
+    val menuLine = Color(0xFF373735)
     val composerLine = Color(0xFF3D3C3A)
     /** Round buttons, menus, badges, inline code. */
     val chip = Color(0xFF313131)

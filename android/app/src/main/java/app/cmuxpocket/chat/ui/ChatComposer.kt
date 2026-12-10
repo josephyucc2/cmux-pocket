@@ -40,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -268,32 +267,27 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
     }
 }
 
-private val SLASH_ROW = 50.dp
-
 /** Commands matching the draft, as wide as the composer and right above it (Claude app style); a tap fills one in. */
 @Composable
 internal fun SlashMenu(matches: List<SlashCommand>, modifier: Modifier, onPick: (SlashCommand) -> Unit) {
     if (matches.isEmpty()) return
-    val shape = RoundedCornerShape(16.dp)
-    Column(modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
+    val shape = RoundedCornerShape(22.dp)
+    // Bottom padding is a transparent gap: the conversation shows through, as in the Claude app.
+    Box(modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).fillMaxWidth()) {
         Column(
-            Modifier.fillMaxWidth().clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)
-                .heightIn(max = SLASH_ROW * 6 + 8.dp).verticalScroll(remember(matches) { ScrollState(0) }).padding(4.dp),
+            Modifier.fillMaxWidth().clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.menuLine, shape)
+                .heightIn(max = 260.dp).verticalScroll(remember(matches) { ScrollState(0) }).padding(vertical = 8.dp),
         ) {
-            matches.forEachIndexed { i, cmd ->
+            matches.forEach { cmd ->
                 Column(
-                    Modifier.fillMaxWidth().heightIn(min = SLASH_ROW).clip(RoundedCornerShape(12.dp))
-                        .background(if (i == 0) ChatColors.sheetRowSelected else Color.Transparent)
-                        .clickable(role = Role.Button) { onPick(cmd) }.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.Center,
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) { onPick(cmd) }.padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("/${cmd.name}", color = ChatColors.ink, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(cmd.description, color = ChatColors.ink3, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("/${cmd.name}", color = ChatColors.blue, fontSize = 15.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (cmd.description.isNotBlank()) Text(cmd.description, color = ChatColors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        // Opaque gap: no message shows between the menu and the composer.
-        Spacer(Modifier.fillMaxWidth().height(6.dp).background(ChatColors.bg))
     }
 }
 

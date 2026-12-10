@@ -107,6 +107,8 @@ data class ChatUiState(
     val effort: String? = null,
     /** Gateway name of the permission mode (see [PermissionMode]); null when it could not be read. */
     val mode: String? = null,
+    /** Commands for the "/" menu: the Gateway's list, or the built-in fallback. */
+    val slashCommands: List<SlashCommand> = SLASH_COMMANDS,
     /** Modes this session turned out not to offer. */
     val unsupportedModes: Set<String> = emptySet(),
     /** `chat.model.set` is running for this surface; the model sheet shows progress and cannot resend. */

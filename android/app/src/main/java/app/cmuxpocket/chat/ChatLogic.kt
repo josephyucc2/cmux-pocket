@@ -3,6 +3,7 @@ package app.cmuxpocket.chat
 import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import app.cmuxpocket.ui.agentStatus
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -305,9 +306,10 @@ fun modelLabel(id: String): String {
 fun composerExpanded(focused: Boolean, text: String, attachments: Int): Boolean = focused || text.isNotEmpty() || attachments > 0
 
 /** A Claude Code command for the composer's "/" menu; [name] has no slash. */
+@Serializable
 data class SlashCommand(val name: String, val description: String)
 
-// shortcut: Claude Code's built-in commands typed by hand (no /exit, /login, /logout); custom commands and skills need a Gateway list.
+// shortcut: Claude Code's built-in commands typed by hand (no /exit, /login, /logout); fallback for gateways without chat.commands (which also lists custom commands and skills).
 val SLASH_COMMANDS = listOf(
     SlashCommand("add-dir", "新增可存取的工作目錄"),
     SlashCommand("agents", "管理子 agent"),

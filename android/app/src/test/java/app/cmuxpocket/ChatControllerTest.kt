@@ -85,7 +85,7 @@ class ChatControllerTest {
         f.controller.bind("a", true, false, SurfaceAgentStatus.IDLE)
         f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
         settle()
-        assertEquals("chat.unwatch", f.calls.last().method)
+        assertEquals("chat.unwatch", f.calls.last { it.method != "chat.commands" }.method)
         gate.complete(Unit)
         settle()
         assertEquals("chat.history", f.calls.last { it.method != "chat.prompt" }.method)
@@ -102,7 +102,7 @@ class ChatControllerTest {
         f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
         settle()
         assertEquals(2, f.count("chat.history"))
-        assertEquals("s1:10", f.calls.last().params["after"]!!.jsonPrimitive.content)
+        assertEquals("s1:10", f.calls.last { it.method == "chat.history" }.params["after"]!!.jsonPrimitive.content)
     }
 
     @Test fun retriesEveryThreeSecondsUntilItWorks() = runTest {
@@ -555,6 +555,16 @@ class ChatControllerTest {
         // An update without a reply in it keeps the model.
         f.updates.emit(history("a", userItem("u", "x"), reset = false)); settle()
         assertEquals("claude-opus-5-5" to "high", f.controller.state.value.run { model to effort })
+    }
+
+    @Test fun slashCommandsComeFromTheGatewayOrFallBackToTheBuiltIns() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE); settle()
+        assertEquals(SLASH_COMMANDS, f.controller.state.value.slashCommands) // old Gateway: no handler, RPC error
+        val g = Fixture(this); g.standard()
+        g.handlers["chat.commands"] = { buildJsonObject { put("commands", JsonArray(listOf(buildJsonObject { put("name", "game-release"); put("description", "d"); put("extra", 1) }))) } }
+        g.controller.bind("a", true, true, SurfaceAgentStatus.IDLE); settle()
+        assertEquals(listOf(SlashCommand("game-release", "d")), g.controller.state.value.slashCommands)
     }
 
     @Test fun modelSetMcpListAndReconnectGoThroughTheGateway() = runTest {
