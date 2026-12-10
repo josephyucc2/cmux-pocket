@@ -52,6 +52,11 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_me_state: Option<PathBuf>,
 
+    /// Optional explicit path to `cmux-needs-me`, run as `seen --surface <UUID>` when a chat is viewed
+    /// (default `~/.local/bin/cmux-needs-me`; absolute because launchd's PATH is minimal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_me_command: Option<PathBuf>,
+
     /// Optional explicit path to `cmux` binary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmux_path: Option<PathBuf>,
@@ -108,6 +113,7 @@ impl Default for GatewayConfig {
             quota_command: None,
             codex_quota_command: None,
             needs_me_state: None,
+            needs_me_command: None,
             cmux_path: None,
             extra: toml::Table::new(),
             endpoint: None,
@@ -266,6 +272,18 @@ impl GatewayConfig {
             .needs_me_state
             .clone()
             .unwrap_or_else(|| PathBuf::from("~/.local/state/cmux-needs-me/state.json"));
+        match p.strip_prefix("~") {
+            Ok(rest) => paths.home_dir.join(rest),
+            Err(_) => p,
+        }
+    }
+
+    /// Resolves the `cmux-needs-me` command; a leading `~/` expands to the home directory.
+    pub fn resolve_needs_me_command(&self, paths: &PocketPaths) -> PathBuf {
+        let p = self
+            .needs_me_command
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("~/.local/bin/cmux-needs-me"));
         match p.strip_prefix("~") {
             Ok(rest) => paths.home_dir.join(rest),
             Err(_) => p,

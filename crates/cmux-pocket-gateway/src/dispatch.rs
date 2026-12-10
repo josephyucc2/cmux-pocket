@@ -45,6 +45,7 @@ pub struct DispatchContext<'a> {
     pub updates_dir: &'a Path,
     pub usage: &'a Arc<usage::UsageState>,
     pub needs_me_state: &'a Path,
+    pub needs_me_seen: &'a needs_me::SeenMarker,
     pub callbacks: &'a (dyn GatewayCallbacks + 'a),
 }
 

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::time::{sleep, timeout};
 use tracing::debug;
 
+use crate::dispatch::needs_me::SeenMarker;
 use crate::identity::SurfaceIdentityMap;
 use crate::session::ClientSession;
 use transcript::{read_chat, Cursor, ReadOut};
@@ -42,7 +43,7 @@ pub struct ChatWatch {
 }
 
 /// Finds the durable UUID of a surface given a `surface:N` ref or a UUID.
-async fn resolve_uuid(
+pub(crate) async fn resolve_uuid(
     backend: &Arc<dyn CmuxBackend>,
     identity: &SurfaceIdentityMap,
     surface_id: &str,
@@ -170,6 +171,7 @@ async fn poll_client(
     backend: &Arc<dyn CmuxBackend>,
     identity: &SurfaceIdentityMap,
     client: &ClientSession,
+    seen: &SeenMarker,
 ) {
     let Some((generation, watch)) = client.chat_watch() else {
         return;
@@ -242,6 +244,8 @@ async fn poll_client(
         let _ = client
             .enqueue_control(json!({"event": "chat.update", "data": data}), false)
             .await;
+        // Only visible clients are polled: new content on an open chat page counts as seen.
+        seen.mark(backend, identity, &surface_id);
     }
 }
 
@@ -252,13 +256,14 @@ impl ChatPoller {
         backend: Arc<dyn CmuxBackend>,
         identity: SurfaceIdentityMap,
         clients: Arc<Mutex<Vec<ClientSession>>>,
+        seen: Arc<SeenMarker>,
     ) {
         loop {
             sleep(FILE_POLL_INTERVAL).await;
             let list: Vec<ClientSession> = clients.lock().clone();
             for client in list {
                 if client.is_authenticated() && !client.is_closed() && client.is_visible() {
-                    let _ = timeout(CLIENT_POLL_BUDGET, poll_client(&backend, &identity, &client))
+                    let _ = timeout(CLIENT_POLL_BUDGET, poll_client(&backend, &identity, &client, &seen))
                         .await;
                 }
             }

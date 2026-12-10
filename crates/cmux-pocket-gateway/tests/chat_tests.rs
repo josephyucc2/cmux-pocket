@@ -368,3 +368,70 @@ async fn mode_set_does_not_block_the_connection_and_runs_once_per_surface() {
     assert_eq!(again["result"]["mode"], "plan");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Fake `cmux-needs-me`: appends its args to `<dir>/seen.log`, then exits with `rc`.
+fn fake_needs_me(dir: &std::path::Path, rc: i32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("needs-me");
+    std::fs::write(&p, format!("#!/bin/sh\necho \"$@\" >> \"{}\"\nexit {rc}\n", dir.join("seen.log").display())).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+async fn start_with_needs_me(backend: Arc<dyn CmuxBackend>, dir: &std::path::Path, command: PathBuf) -> u16 {
+    let gateway = Arc::new(
+        CmuxGateway::new("127.0.0.1", 0, TOKEN, backend)
+            .unwrap()
+            .with_uploads_root(dir.join("uploads"))
+            .with_needs_me_command(command),
+    );
+    let listener = gateway.start().await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = gateway.run_with_listener(listener).await;
+    });
+    port
+}
+
+async fn seen_log_after(dir: &std::path::Path, wait: Duration) -> String {
+    tokio::time::sleep(wait).await;
+    std::fs::read_to_string(dir.join("seen.log")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn history_on_a_visible_client_marks_the_surface_seen_once_per_10_s() {
+    let (backend, dir, transcript) = setup("seen");
+    std::fs::write(&transcript, user_line("u1", "first")).unwrap();
+    let port = start_with_needs_me(backend, &dir, fake_needs_me(&dir, 0)).await;
+    let (mut ws, _) = connect(port).await;
+    assert_eq!(rpc(&mut ws, "chat.history", json!({"surface_id": SURFACE})).await["result"]["session_id"], "sess-1");
+    assert_eq!(rpc(&mut ws, "chat.history", json!({"surface_id": SURFACE})).await["result"]["session_id"], "sess-1");
+    assert_eq!(seen_log_after(&dir, Duration::from_millis(800)).await, "seen --surface UUID-MAIN\n");
+}
+
+#[tokio::test]
+async fn history_on_an_invisible_client_does_not_mark_seen() {
+    let (backend, dir, transcript) = setup("seen-hidden");
+    std::fs::write(&transcript, user_line("u1", "first")).unwrap();
+    let port = start_with_needs_me(backend, &dir, fake_needs_me(&dir, 0)).await;
+    let (mut ws, _) = connect(port).await;
+    rpc(&mut ws, "mobile.client.visibility", json!({"visible": false})).await;
+    assert_eq!(rpc(&mut ws, "chat.history", json!({"surface_id": SURFACE})).await["result"]["session_id"], "sess-1");
+    assert_eq!(seen_log_after(&dir, Duration::from_millis(800)).await, "");
+}
+
+#[tokio::test]
+async fn failing_or_missing_needs_me_command_does_not_affect_history() {
+    for (tag, failing) in [("seen-fail", true), ("seen-missing", false)] {
+        let (backend, dir, transcript) = setup(tag);
+        std::fs::write(&transcript, user_line("u1", "first")).unwrap();
+        let command = if failing { fake_needs_me(&dir, 1) } else { dir.join("no-such-command") };
+        let port = start_with_needs_me(backend, &dir, command).await;
+        let (mut ws, _) = connect(port).await;
+        let res = rpc(&mut ws, "chat.history", json!({"surface_id": SURFACE})).await;
+        assert_eq!(res["result"]["items"].as_array().unwrap().len(), 1, "{tag}: {res}");
+        // The connection stays usable after the command failed in the background.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(rpc(&mut ws, "chat.unwatch", json!({})).await["result"]["status"] == "ok");
+    }
+}

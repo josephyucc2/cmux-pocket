@@ -83,7 +83,8 @@ pub async fn handle_gateway(
                     .with_updates_dir(config.resolve_updates_dir(paths))
                     .with_quota_command(config.resolve_quota_command(paths))
                     .with_codex_quota_command(config.resolve_codex_quota_command(paths))
-                    .with_needs_me_state(config.resolve_needs_me_state(paths)),
+                    .with_needs_me_state(config.resolve_needs_me_state(paths))
+                    .with_needs_me_command(config.resolve_needs_me_command(paths)),
             );
 
             let listener = match gateway.start().await {

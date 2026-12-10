@@ -1,14 +1,21 @@
 //! `needsMe.get` RPC and the `needsMe.changed` watcher: the "needs me" board written by an external
 //! collector to `state.json` every 10 s. The gateway only trims it to the wire shape; categories are not recomputed.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
+use cmux_pocket_cmux::CmuxBackend;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
+use tracing::{debug, warn};
 
 use super::usage::{iso_epoch, now_secs};
 use crate::dispatch::DispatchContext;
 use crate::error::GatewayError;
+use crate::identity::SurfaceIdentityMap;
 
 /// The collector rewrites every 10 s; older than this means it stopped.
 const STALE_AFTER_SECS: i64 = 60;
@@ -76,6 +83,73 @@ fn item(i: &Value) -> Value {
     })
 }
 
+const SEEN_THROTTLE: Duration = Duration::from_secs(10);
+const SEEN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A visible phone showing a surface's chat = the user looked at it: runs
+/// `<command> seen --surface <UUID>` so the collector drops that surface's "done" item.
+pub struct SeenMarker {
+    command: PathBuf,
+    last: Mutex<HashMap<String, Instant>>,
+}
+
+impl SeenMarker {
+    pub fn new(command: PathBuf) -> Self {
+        Self { command, last: Mutex::new(HashMap::new()) }
+    }
+
+    /// True when `surface` was not marked in the last 10 s (and records it as marked now).
+    fn take(&self, surface: &str, now: Instant) -> bool {
+        let mut last = self.last.lock();
+        last.retain(|_, t| now.duration_since(*t) < SEEN_THROTTLE);
+        if last.contains_key(surface) {
+            return false;
+        }
+        last.insert(surface.to_string(), now);
+        true
+    }
+
+    /// Fire-and-forget: never delays or fails the caller; failures are only logged.
+    pub fn mark(&self, backend: &Arc<dyn CmuxBackend>, identity: &SurfaceIdentityMap, surface_id: &str) {
+        if !self.take(surface_id, Instant::now()) {
+            return;
+        }
+        let (command, backend, identity) = (self.command.clone(), backend.clone(), identity.clone());
+        let surface_id = surface_id.to_string();
+        tokio::spawn(async move {
+            let uuid = match crate::chat::resolve_uuid(&backend, &identity, &surface_id).await {
+                Ok(Some(uuid)) => uuid,
+                Ok(None) => return debug!("needs-me seen: no UUID for {surface_id}"),
+                Err(e) => return debug!("needs-me seen: resolving {surface_id} failed: {e}"),
+            };
+            if let Err(e) = run_seen(&command, &uuid).await {
+                warn!("needs-me seen --surface {uuid}: {e}");
+            }
+        });
+    }
+}
+
+async fn run_seen(command: &Path, uuid: &str) -> Result<(), String> {
+    // launchd's PATH has no Homebrew, and the script is `#!/usr/bin/env node`.
+    let path = match std::env::var("PATH") {
+        Ok(p) if !p.is_empty() => format!("{p}:/opt/homebrew/bin:/usr/local/bin"),
+        _ => "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin".to_string(),
+    };
+    let mut cmd = tokio::process::Command::new(command);
+    cmd.args(["seen", "--surface", uuid])
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    match tokio::time::timeout(SEEN_TIMEOUT, cmd.output()).await {
+        Err(_) => Err("timed out (5 s)".to_string()),
+        Ok(Err(e)) => Err(format!("{}: {e}", command.display())),
+        Ok(Ok(out)) if out.status.success() => Ok(()),
+        Ok(Ok(out)) => Err(format!("{}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())),
+    }
+}
+
 /// Polls the state file; re-reads only when its mtime changes, recomputes staleness every tick.
 pub struct Watcher {
     path: PathBuf,
@@ -111,6 +185,36 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seen_is_throttled_per_surface_for_10_s() {
+        let m = SeenMarker::new(PathBuf::from("/nonexistent"));
+        let t = Instant::now();
+        assert!(m.take("A", t));
+        assert!(!m.take("A", t + Duration::from_secs(9)));
+        assert!(m.take("B", t + Duration::from_secs(9)), "other surfaces are independent");
+        assert!(m.take("A", t + Duration::from_secs(10)));
+        assert_eq!(m.last.lock().len(), 2, "expired entries are pruned");
+    }
+
+    #[tokio::test]
+    async fn run_seen_reports_failures_without_panicking() {
+        let dir = std::env::temp_dir().join(format!("needs-me-seen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let ok = script("ok", "echo \"$@\" > \"$(dirname \"$0\")/args\"");
+        assert_eq!(run_seen(&ok, "U-1").await, Ok(()));
+        assert_eq!(std::fs::read_to_string(dir.join("args")).unwrap().trim(), "seen --surface U-1");
+        let bad = script("bad", "echo boom >&2; exit 1");
+        assert!(run_seen(&bad, "U-1").await.unwrap_err().contains("boom"));
+        assert!(run_seen(&dir.join("missing"), "U-1").await.is_err());
+    }
 
     const T0: &str = "2026-12-09T10:53:30.089Z";
 

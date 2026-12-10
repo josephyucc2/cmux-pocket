@@ -40,6 +40,7 @@ async fn test_doctor_offline_with_valid_config_and_token() {
         quota_command: None,
         codex_quota_command: None,
         needs_me_state: None,
+        needs_me_command: None,
         cmux_path: None,
         endpoint: None,
         endpoints: Vec::new(),

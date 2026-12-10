@@ -72,6 +72,9 @@ pub(crate) async fn dispatch(
                 Ok((result, watch)) => {
                     ctx.health.mark_healthy();
                     ctx.session.set_chat_watch(watch);
+                    if ctx.session.is_visible() {
+                        ctx.needs_me_seen.mark(ctx.backend, ctx.identity, surface_id);
+                    }
                     ok(ctx, id_val, result).await
                 }
                 Err(e) => backend_fail(ctx, id_val, e).await,

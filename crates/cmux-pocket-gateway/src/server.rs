@@ -57,6 +57,7 @@ pub struct CmuxGateway {
     updates_dir: PathBuf,
     usage: Arc<UsageState>,
     needs_me_state: PathBuf,
+    needs_me_seen: Arc<crate::dispatch::needs_me::SeenMarker>,
     priority_surfaces: Arc<Mutex<HashSet<String>>>,
     refresh_trigger: Arc<Notify>,
     shutdown_notify: Arc<Notify>,
@@ -189,6 +190,7 @@ impl CmuxGateway {
             updates_dir: default_updates_dir(),
             usage: Arc::new(UsageState::new(default_quota_command("claude-quota"), default_quota_command("codex-quota"))),
             needs_me_state: default_needs_me_state(),
+            needs_me_seen: Arc::new(crate::dispatch::needs_me::SeenMarker::new(default_quota_command("cmux-needs-me"))),
             priority_surfaces: Arc::new(Mutex::new(HashSet::new())),
             refresh_trigger: Arc::new(Notify::new()),
             shutdown_notify: Arc::new(Notify::new()),
@@ -217,6 +219,12 @@ impl CmuxGateway {
     /// Overrides the collector's `state.json` behind `needsMe.get`.
     pub fn with_needs_me_state(mut self, path: PathBuf) -> Self {
         self.needs_me_state = path;
+        self
+    }
+
+    /// Overrides the `cmux-needs-me` executable run as `seen --surface <UUID>` when a chat is viewed.
+    pub fn with_needs_me_command(mut self, command: PathBuf) -> Self {
+        self.needs_me_seen = Arc::new(crate::dispatch::needs_me::SeenMarker::new(command));
         self
     }
 
@@ -494,6 +502,7 @@ impl CmuxGateway {
                 updates_dir: &self.updates_dir,
                 usage: &self.usage,
                 needs_me_state: &self.needs_me_state,
+                needs_me_seen: &self.needs_me_seen,
                 callbacks: self.as_ref(),
             };
 
@@ -594,6 +603,7 @@ impl CmuxGateway {
                 self_chat.backend.clone(),
                 self_chat.surface_identity.clone(),
                 self_chat.clients.clone(),
+                self_chat.needs_me_seen.clone(),
             )
             .await;
         });
