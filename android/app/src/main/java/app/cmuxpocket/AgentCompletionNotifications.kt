@@ -49,7 +49,7 @@ object AgentCompletionNotifications {
      * Covers both an app-level block and a channel the user silenced; the
      * Gateway cannot tell either apart from a delivered notification.
      */
-    fun blockedReason(context: Context): NotificationDelivery? {
+    fun blockedReason(context: Context, channelId: String = this.channelId): NotificationDelivery? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {

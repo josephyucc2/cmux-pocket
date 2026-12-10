@@ -4,6 +4,8 @@ import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.protocol.WorkspaceInfo
 import app.cmuxpocket.transport.ConnectionStatus
 import app.cmuxpocket.ui.*
+import app.cmuxpocket.needsme.locateNeedsMeSurface
+import app.cmuxpocket.needsme.needsMeKeysToCancel
 import android.app.PictureInPictureParams
 import android.content.res.Configuration
 import android.content.Context
@@ -68,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private var normalForeground by mutableStateOf(false)
     /** Set when a completion needed a system notification but could not post one. */
     private var notificationBlock by mutableStateOf<NotificationDelivery?>(null)
+    private val postedAlertKeys = mutableSetOf<String>()
     private var floatingWindowEnabled = false
     private var floatingWindowAutoEnter = true
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -88,6 +91,7 @@ class MainActivity : ComponentActivity() {
         getSystemService(ConnectivityManager::class.java)
             .registerDefaultNetworkCallback(networkCallback, Handler(Looper.getMainLooper()))
         AgentCompletionNotifications.createChannel(this)
+        NeedsMeAlertNotifications.createChannel(this)
         requestNotificationPermissionIfNeeded()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
@@ -104,6 +108,25 @@ class MainActivity : ComponentActivity() {
                     )
                     if (delivery != NotificationDelivery.DELIVERED) {
                         notificationBlock = delivery
+                    }
+                }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
+                viewModel.needsMeAlerts.collect { alert ->
+                    needsMeKeysToCancel(postedAlertKeys, alert.live).forEach {
+                        NeedsMeAlertNotifications.cancel(this@MainActivity, it)
+                        postedAlertKeys.remove(it)
+                    }
+                    // The drawer badge already shows these while the app is on screen.
+                    if (normalForeground) return@collect
+                    for ((key, item) in alert.fresh) {
+                        val target = item.surfaceId?.takeIf { item.clickable }
+                            ?.let { locateNeedsMeSurface(viewModel.workspaces.value, it) }
+                        val delivery = NeedsMeAlertNotifications.show(this@MainActivity, key, item, target)
+                        if (delivery == NotificationDelivery.DELIVERED) postedAlertKeys.add(key)
+                        else notificationBlock = delivery
                     }
                 }
             }

@@ -114,6 +114,7 @@ async fn broadcast_clients(
 
     for client in client_list {
         // Backgrounded phones skip tree updates; they get one sync when they return.
+        // needsMe.alert is deliberately not gated: background phones must receive it.
         if (event_name == "workspace.tree" || event_name == "needsMe.changed") && !client.is_visible() {
             continue;
         }
@@ -612,15 +613,18 @@ impl CmuxGateway {
         let needs_me_handle = tokio::spawn(async move {
             let mut watcher = crate::dispatch::needs_me::Watcher::new(path);
             loop {
-                let (w, out) = tokio::task::spawn_blocking(move || {
+                let (w, (changed, alert)) = tokio::task::spawn_blocking(move || {
                     let out = watcher.tick(crate::dispatch::usage::now_secs());
                     (watcher, out)
                 })
                 .await
                 .expect("needs_me watcher task");
                 watcher = w;
-                if let Some(data) = out {
+                if let Some(data) = changed {
                     broadcast_clients(&clients, "needsMe.changed", data).await;
+                }
+                if let Some(data) = alert {
+                    broadcast_clients(&clients, "needsMe.alert", data).await;
                 }
                 sleep(Duration::from_secs(5)).await;
             }

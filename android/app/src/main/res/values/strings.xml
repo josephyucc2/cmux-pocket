@@ -74,6 +74,9 @@
     <!-- Notifications and foreground service -->
     <string name="notif_channel_name">Agent completions</string>
     <string name="notif_channel_desc">Completed agent turns from cmux</string>
+    <string name="notif_alert_channel_name">Needs attention</string>
+    <string name="notif_alert_channel_desc">Items waiting for you or stuck in cmux</string>
+    <string name="notif_alert_waited">Waited %1$d min</string>
     <string name="notif_agent_fallback">Agent</string>
     <string name="notif_task_complete">%1$s task complete</string>
     <string name="notif_tap_to_open">Tap to open the completed tab in cmux Pocket.</string>

@@ -75,4 +75,37 @@ class NeedsMeLogicTest {
         assertNull(locateNeedsMeSurface(ws, "surface:3"))
         assertNull(locateNeedsMeSurface(ws, "UUID-9"))
     }
+
+    private fun alert(s: String) = parseNeedsMeAlert(Json.parseToJsonElement(s))
+
+    @Test fun parsesAlertFreshAndLive() {
+        val a = alert("""{"fresh":[${item("waiting", "2026-12-09T09:50:00Z", ",\"key\":\"s|waiting|t\"")},
+            ${item("stuck", null)}, 7],"live":["s|waiting|t","w|stuck|u",3]}""")!!
+        assertEquals(1, a.fresh.size) // no key / not an object -> skipped
+        assertEquals("s|waiting|t", a.fresh[0].first)
+        assertEquals("waiting", a.fresh[0].second.category)
+        assertEquals(setOf("s|waiting|t", "w|stuck|u"), a.live)
+    }
+
+    @Test fun alertMalformedIsNullOrEmpty() {
+        assertNull(parseNeedsMeAlert(null))
+        assertNull(alert("[1]"))
+        val a = alert("{}")!!
+        assertTrue(a.fresh.isEmpty() && a.live.isEmpty())
+    }
+
+    @Test fun alertTitleAndBody() {
+        val it1 = parse("""{"items":[{"category":"waiting","label":"等你回覆","workspace":{"id":"w","title":"Coedit"},"surface":{"id":"s","title":"TigerDragon"},"summary":"要不要繼續"}]}""").items[0]
+        assertEquals("等你回覆 · Coedit / TigerDragon", needsMeAlertTitle(it1))
+        assertEquals("已等 3 分\n要不要繼續", needsMeAlertBody(it1, "已等 3 分"))
+        assertEquals("要不要繼續", needsMeAlertBody(it1, null)) // missing since
+        val w = parse("""{"items":[{"category":"stuck","label":"卡住","workspace":{"id":null,"title":"W"},"surface":{"id":null,"title":""},"kind":"worker","cwd":"/tmp/x","summary":""}]}""").items[0]
+        assertEquals("卡住 · W", needsMeAlertTitle(w))
+        assertEquals("已等 1 分\n/tmp/x", needsMeAlertBody(w, "已等 1 分"))
+    }
+
+    @Test fun keysToCancel() {
+        assertEquals(setOf("a"), needsMeKeysToCancel(setOf("a", "b"), setOf("b", "c")))
+        assertTrue(needsMeKeysToCancel(emptySet(), setOf("b")).isEmpty())
+    }
 }

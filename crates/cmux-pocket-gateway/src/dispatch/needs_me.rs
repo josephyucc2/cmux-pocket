@@ -1,7 +1,7 @@
 //! `needsMe.get` RPC and the `needsMe.changed` watcher: the "needs me" board written by an external
 //! collector to `state.json` every 10 s. The gateway only trims it to the wire shape; categories are not recomputed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -83,6 +83,49 @@ fn item(i: &Value) -> Value {
     })
 }
 
+const WAITING_ALERT_SECS: i64 = 180;
+
+/// Dedup key of a wire item: surface id (worker items: cwd) | category | since.
+fn alert_key(i: &Value) -> Option<String> {
+    let id = i["surface"]["id"].as_str().or_else(|| i["cwd"].as_str())?;
+    Some(format!("{id}|{}|{}", i["category"].as_str()?, i["since"].as_str().unwrap_or("")))
+}
+
+fn alertable(i: &Value, now: i64) -> bool {
+    match i["category"].as_str() {
+        Some("stuck") => true,
+        Some("waiting") => i["since"]
+            .as_str()
+            .and_then(iso_epoch)
+            .is_some_and(|t| now - t >= WAITING_ALERT_SECS),
+        _ => false,
+    }
+}
+
+/// One alert pass: forgets keys of gone / changed items, notifies alertable ones not yet notified.
+/// Returns the `needsMe.alert` payload only when `notified` changed.
+fn alert_round(items: &[Value], now: i64, notified: &mut HashSet<String>) -> Option<Value> {
+    let keys: HashSet<String> = items.iter().filter_map(alert_key).collect();
+    let before = notified.len();
+    notified.retain(|k| keys.contains(k));
+    let forgot = notified.len() != before;
+    let mut fresh = Vec::new();
+    for i in items.iter().filter(|i| alertable(i, now)) {
+        let Some(k) = alert_key(i) else { continue };
+        if notified.insert(k.clone()) {
+            let mut w = i.clone();
+            w["key"] = json!(k);
+            fresh.push(w);
+        }
+    }
+    if fresh.is_empty() && !forgot {
+        return None;
+    }
+    let mut live: Vec<&String> = notified.iter().collect();
+    live.sort();
+    Some(json!({"fresh": fresh, "live": live}))
+}
+
 const SEEN_THROTTLE: Duration = Duration::from_secs(10);
 const SEEN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -157,28 +200,37 @@ pub struct Watcher {
     mtime: Option<Option<SystemTime>>,
     raw: Option<Value>,
     last: Option<(Value, bool)>,
+    notified: HashSet<String>,
 }
 
 impl Watcher {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, mtime: None, raw: None, last: None }
+        Self { path, mtime: None, raw: None, last: None, notified: HashSet::new() }
     }
 
     /// Returns the full `needsMe.changed` payload when `(items, stale)` differs from the last one returned.
     /// `updatedAt` is deliberately not compared: it changes every 10 s.
-    pub fn tick(&mut self, now: i64) -> Option<Value> {
+    /// Also returns the `needsMe.alert` payload (see `alert_round`), computed every tick since waiting
+    /// items cross the threshold with time alone; skipped while the state is stale.
+    pub fn tick(&mut self, now: i64) -> (Option<Value>, Option<Value>) {
         let mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         if self.mtime != Some(mtime) {
             self.mtime = Some(mtime);
             self.raw = read(&self.path);
         }
         let out = convert(self.raw.as_ref(), now);
-        let key = (out["items"].clone(), out["stale"] == true);
+        let stale = out["stale"] == true;
+        let alert = if stale {
+            None
+        } else {
+            alert_round(out["items"].as_array().map_or(&[], Vec::as_slice), now, &mut self.notified)
+        };
+        let key = (out["items"].clone(), stale);
         if self.last.as_ref() == Some(&key) {
-            return None;
+            return (None, alert);
         }
         self.last = Some(key);
-        Some(out)
+        (Some(out), alert)
     }
 }
 
@@ -303,20 +355,76 @@ mod tests {
         write(&path, T0, "a");
         let mut w = Watcher::new(path.clone());
         let now = t0();
-        assert!(w.tick(now).is_some(), "first tick broadcasts");
-        assert!(w.tick(now + 5).is_none(), "nothing changed");
+        assert!(w.tick(now).0.is_some(), "first tick broadcasts");
+        assert!(w.tick(now + 5).0.is_none(), "nothing changed");
         // new updatedAt, same items; force a fresh mtime
         std::thread::sleep(std::time::Duration::from_millis(20));
         write(&path, "2026-12-09T10:53:40.000Z", "a");
-        assert!(w.tick(now + 10).is_none(), "updatedAt alone is not a change");
+        assert!(w.tick(now + 10).0.is_none(), "updatedAt alone is not a change");
         std::thread::sleep(std::time::Duration::from_millis(20));
         write(&path, "2026-12-09T10:53:50.000Z", "b");
-        let out = w.tick(now + 20).expect("items changed");
+        let out = w.tick(now + 20).0.expect("items changed");
         assert_eq!(out["items"][0]["summary"], "b");
         // collector stops: mtime unchanged, 61 s after the last updatedAt
         let t = iso_epoch("2026-12-09T10:53:50.000Z").unwrap();
-        assert!(w.tick(t + 30).is_none());
-        assert_eq!(w.tick(t + 61).expect("stale flip")["stale"], true);
-        assert!(w.tick(t + 66).is_none());
+        assert!(w.tick(t + 30).0.is_none());
+        assert_eq!(w.tick(t + 61).0.expect("stale flip")["stale"], true);
+        assert!(w.tick(t + 66).0.is_none());
+    }
+
+    fn it(cat: &str, sid: Option<&str>, since: &str) -> Value {
+        json!({"category": cat, "surface": {"id": sid}, "since": since, "cwd": "/w", "kind": null})
+    }
+
+    #[test]
+    fn alert_rules() {
+        let mut n = HashSet::new();
+        let t = iso_epoch("2026-12-09T10:00:00.000Z").unwrap();
+        let w = it("waiting", Some("S1"), "2026-12-09T10:00:00.000Z");
+        let st = it("stuck", Some("S2"), "2026-12-09T10:00:00.000Z");
+        // stuck immediately, waiting not yet at 2 min
+        let a = alert_round(&[w.clone(), st.clone()], t + 120, &mut n).unwrap();
+        assert_eq!(a["fresh"].as_array().unwrap().len(), 1);
+        assert_eq!(a["fresh"][0]["key"], "S2|stuck|2026-12-09T10:00:00.000Z");
+        // waiting at 3 min
+        let a = alert_round(&[w.clone(), st.clone()], t + 180, &mut n).unwrap();
+        assert_eq!(a["fresh"][0]["key"], "S1|waiting|2026-12-09T10:00:00.000Z");
+        assert_eq!(a["live"].as_array().unwrap().len(), 2);
+        // same key: nothing
+        assert!(alert_round(&[w.clone(), st.clone()], t + 200, &mut n).is_none());
+        // item gone: push with smaller live, no fresh
+        let a = alert_round(&[st.clone()], t + 210, &mut n).unwrap();
+        assert_eq!(a["fresh"].as_array().unwrap().len(), 0);
+        assert_eq!(a["live"].as_array().unwrap().len(), 1);
+        // reappears with a new since: alerted again
+        let w2 = it("waiting", Some("S1"), "2026-12-09T10:05:00.000Z");
+        assert!(alert_round(&[w2.clone(), st.clone()], t + 400, &mut n).is_none());
+        let a = alert_round(&[w2, st], t + 480, &mut n).unwrap();
+        assert_eq!(a["fresh"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn alert_worker_key_uses_cwd_and_keyless_never_alerts() {
+        let mut n = HashSet::new();
+        let a = alert_round(&[it("stuck", None, "x")], 0, &mut n).unwrap();
+        assert_eq!(a["fresh"][0]["key"], "/w|stuck|x");
+        let mut bad = it("stuck", None, "x");
+        bad["cwd"] = Value::Null;
+        assert!(alert_round(&[bad], 0, &mut HashSet::new()).is_none());
+    }
+
+    #[test]
+    fn watcher_skips_alert_when_stale() {
+        let dir = std::env::temp_dir().join(format!("needs-me-alert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let mut v = full();
+        v["updatedAt"] = json!(T0);
+        v["items"][0]["category"] = json!("stuck");
+        std::fs::write(&path, v.to_string()).unwrap();
+        let mut w = Watcher::new(path);
+        assert!(w.tick(t0() + 120).1.is_none(), "stale: no alert");
+        assert!(w.tick(t0()).1.is_some(), "fresh: alert");
+        assert!(w.tick(t0() + 5).1.is_none(), "no change: no push");
     }
 }

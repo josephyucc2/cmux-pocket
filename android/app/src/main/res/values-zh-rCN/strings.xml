@@ -71,6 +71,9 @@
     <!-- Notifications and foreground service -->
     <string name="notif_channel_name">Agent 完成提醒</string>
     <string name="notif_channel_desc">来自 cmux 的 Agent 完成提醒</string>
+    <string name="notif_alert_channel_name">待处理提醒</string>
+    <string name="notif_alert_channel_desc">等你回复或卡住的 cmux 事项</string>
+    <string name="notif_alert_waited">已等 %1$d 分</string>
     <string name="notif_agent_fallback">Agent</string>
     <string name="notif_task_complete">%1$s 任务已完成</string>
     <string name="notif_tap_to_open">点击打开 cmux Pocket 中已完成的标签页。</string>

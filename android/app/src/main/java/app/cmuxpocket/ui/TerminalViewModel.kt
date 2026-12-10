@@ -2,6 +2,8 @@ package app.cmuxpocket.ui
 
 import android.net.Uri
 import app.cmuxpocket.R
+import app.cmuxpocket.needsme.NeedsMeAlert
+import app.cmuxpocket.needsme.parseNeedsMeAlert
 import app.cmuxpocket.chat.ChatController
 import app.cmuxpocket.chat.defaultChatMode
 import app.cmuxpocket.engine.*
@@ -104,6 +106,8 @@ class TerminalViewModel : ViewModel() {
     private val _workspaces = MutableStateFlow<List<WorkspaceInfo>>(emptyList())
     private val _agentSessionCompletions = MutableSharedFlow<AgentSessionCompleted>(extraBufferCapacity = 32)
     val agentSessionCompletions: SharedFlow<AgentSessionCompleted> = _agentSessionCompletions.asSharedFlow()
+    private val _needsMeAlerts = MutableSharedFlow<NeedsMeAlert>(extraBufferCapacity = 8)
+    val needsMeAlerts: SharedFlow<NeedsMeAlert> = _needsMeAlerts.asSharedFlow()
     val workspaces: StateFlow<List<WorkspaceInfo>> = _workspaces.asStateFlow()
 
     private val _selectedWorkspaceKey = MutableStateFlow<String?>(null)
@@ -317,6 +321,9 @@ class TerminalViewModel : ViewModel() {
         }
 
         viewModelScope.launch { wsClient.needsMeEvents.collect { applyNeedsMe(it) } }
+        viewModelScope.launch {
+            wsClient.needsMeAlertEvents.collect { data -> parseNeedsMeAlert(data)?.let { _needsMeAlerts.emit(it) } }
+        }
 
         viewModelScope.launch {
             wsClient.agentCompletionEvents.collect { data ->
@@ -771,7 +778,7 @@ class TerminalViewModel : ViewModel() {
                     // The Gateway runs up to two cmux commands per answer, 3 s each.
                     callRpc = { method -> wsClient.callRpc(method, timeoutMillis = 10_000) },
                     subscribe = {
-                        wsClient.subscribeEvents(listOf("terminal.render_grid", "mobile.sync.delta", "workspace.tree", "agent.session.completed", "needsMe.changed"))
+                        wsClient.subscribeEvents(listOf("terminal.render_grid", "mobile.sync.delta", "workspace.tree", "agent.session.completed", "needsMe.changed", "needsMe.alert"))
                     },
                     onStep = { step ->
                         _connectionReadiness.value = _connectionReadiness.value.copy(
