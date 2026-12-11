@@ -81,6 +81,25 @@ class ChatLogicTest {
         assertEquals(ChatToolState.STOPPED, (rows[1] as ChatRow.Tools).tools.single().state)
     }
 
+    @Test fun narrationIsItsOwnRowBetweenToolRuns() {
+        val items = listOf(
+            think("k1", 2, "a"), tool("t1"), result("r1", "t1"),
+            ChatItem("n", "narration", text = "A 完成，接著做 B。"),
+            think("k2", 3), tool("t2"), result("r2", "t2"), text("x", "done"),
+        )
+        val rows = buildChatRows(items, SurfaceAgentStatus.IDLE, emptyList())
+        assertEquals(
+            listOf(ChatRow.Thinking::class, ChatRow.Tools::class, ChatRow.Narration::class, ChatRow.Thinking::class, ChatRow.Tools::class, ChatRow.Assistant::class),
+            rows.map { it::class },
+        )
+        assertEquals(ChatRow.Narration("n#narration", "A 完成，接著做 B。"), rows[2])
+        // Not merged into either thinking line, and each tool run keeps its own tool.
+        assertEquals(listOf("a", ""), listOf(rows[0], rows[3]).map { (it as ChatRow.Thinking).text })
+        assertEquals(listOf("t-t1", "t-t2"), listOf(rows[1], rows[4]).map { (it as ChatRow.Tools).tools.single().id })
+        // A narration is not the reply that ends the turn.
+        assertEquals(setOf("x#text"), finishedReplyKeys(rows, SurfaceAgentStatus.IDLE))
+    }
+
     @Test fun thinkingWithoutSecondsIsNull() {
         val rows = buildChatRows(listOf(think("k", null, "x")), SurfaceAgentStatus.IDLE, emptyList())
         assertNull((rows[0] as ChatRow.Thinking).seconds)

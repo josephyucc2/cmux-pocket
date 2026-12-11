@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ChatItem(
     val id: String,
-    /** `user`, `text`, `thinking`, `tool`, `tool_result` or `compactSummary`; anything else is ignored. */
+    /** `user`, `text`, `thinking`, `narration`, `tool`, `tool_result` or `compactSummary`; anything else is ignored. */
     val kind: String,
     val text: String? = null,
     val seconds: Int? = null,
@@ -68,6 +68,8 @@ sealed interface ChatRow {
     ) : ChatRow
     data class Assistant(override val key: String, val markdown: String, val files: List<String>) : ChatRow
     data class Thinking(override val key: String, val seconds: Int?, val text: String) : ChatRow
+    /** Claude Code's progress summary between tool runs ("… · summary" in the terminal); always visible. */
+    data class Narration(override val key: String, val markdown: String) : ChatRow
     /** The summary Claude Code continues from after a compaction; [timestamp] is ISO-8601. */
     data class Summary(override val key: String, val markdown: String, val timestamp: String?) : ChatRow
     /** One tool, or a merged run of consecutive tools. */

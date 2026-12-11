@@ -286,6 +286,17 @@ fn user_items(v: &Value, prefix: &str, line_id: &str) -> Vec<Value> {
     items
 }
 
+/// Claude Code's progress summary ("… · summary" in the terminal) is a thinking block whose signature,
+/// a base64 protobuf, names its kind near the start: "narration" instead of "thinking".
+fn is_narration(signature: &str) -> bool {
+    use base64::Engine;
+    // 64 chars are whole base64 groups; a non-ASCII cut or bad base64 is an ordinary thinking block.
+    let head = signature.get(..64).unwrap_or(signature).trim_end_matches('=');
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(head)
+        .is_ok_and(|bytes| bytes.windows(9).any(|w| w == b"narration"))
+}
+
 fn assistant_items(v: &Value, prefix: &str) -> Vec<Value> {
     let content = &v["message"]["content"];
     if let Some(s) = content.as_str() {
@@ -304,6 +315,11 @@ fn assistant_items(v: &Value, prefix: &str) -> Vec<Value> {
         let id = format!("{prefix}:{i}");
         match b.get("type").and_then(Value::as_str) {
             Some("thinking") => {
+                let text = b.get("thinking").and_then(Value::as_str).unwrap_or("");
+                if !text.trim().is_empty() && is_narration(b.get("signature").and_then(Value::as_str).unwrap_or("")) {
+                    items.push(json!({"id": id, "kind": "narration", "text": truncate_chars(text, TEXT_LIMIT)}));
+                    continue;
+                }
                 let mut item = json!({"id": id, "kind": "thinking"});
                 if let Some(s) = seconds {
                     item["seconds"] = json!(s);
@@ -814,6 +830,32 @@ mod tests {
         let mut human = user("f", json!("<system-reminder>typed"));
         human["origin"] = json!({"kind":"human"});
         assert_eq!(parse_line(&human.to_string(), "x").len(), 1);
+    }
+
+    #[test]
+    fn narration_is_told_from_thinking_by_signature() {
+        // Signature heads copied from a real transcript.
+        let narration = "CAQS5AYKEQgUGAI4AUIJbmFycmF0aW9uEgyoQ1Uj";
+        let thinking = "CAQS0QcKEAgUGAI4AUIIdGhpbmtpbmcSDKebArU3";
+        let v = json!({"type":"assistant","uuid":"a1","thinkingDurationMs":2000,"message":{"content":[
+            {"type":"thinking","thinking":"A done, B next.","signature":narration},
+            {"type":"thinking","thinking":"","signature":thinking},
+            {"type":"thinking","thinking":"","signature":narration},
+            {"type":"thinking","thinking":"plain","signature":thinking},
+            {"type":"thinking","thinking":"bad","signature":"narration!! not base64"},
+            {"type":"thinking","thinking":"cut","signature":format!("{}é", "A".repeat(63))},
+            {"type":"thinking","thinking":"none"},
+        ]}});
+        let items = parse_line(&v.to_string(), "x");
+        assert_eq!(kinds(&items), ["narration", "thinking", "thinking", "thinking", "thinking", "thinking", "thinking"]);
+        assert_eq!(items[0], json!({"id":"a1:0","kind":"narration","text":"A done, B next."}));
+        assert!(items[1].get("text").is_none() && items[2].get("text").is_none());
+        assert_eq!(items[1]["seconds"], 2);
+        assert_eq!(items[4]["text"], "bad");
+        // The marker is found in a full-length signature too, and with padding.
+        assert!(is_narration(&format!("{narration}{}", "A".repeat(200))));
+        assert!(is_narration("QglubmFycmF0aW9uEg=="));
+        assert!(!is_narration(""));
     }
 
     #[test]

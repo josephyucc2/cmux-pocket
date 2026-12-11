@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -52,6 +53,7 @@ import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.BulletList
 import org.commonmark.node.Code
+import org.commonmark.node.Document
 import org.commonmark.node.Emphasis
 import org.commonmark.node.FencedCodeBlock
 import org.commonmark.node.HardLineBreak
@@ -76,6 +78,10 @@ internal const val TAG_CODE = "CODE"
 
 /** Replaces "copy the whole block" on long press, e.g. with a menu for the whole message. */
 internal val LocalMdLongPress = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** A quieter look for narration: text in [ink], [tail] at the end of the last paragraph. */
+internal class MdTone(val ink: Color, val tail: AnnotatedString)
+internal val LocalMdTone = staticCompositionLocalOf<MdTone?> { null }
 
 internal val mdParser: Parser = Parser.builder().extensions(listOf(TablesExtension.create())).build()
 
@@ -141,7 +147,7 @@ private fun MdText(text: AnnotatedString, modifier: Modifier = Modifier, style: 
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = text,
-        style = style,
+        style = LocalMdTone.current?.let { style.copy(color = it.ink) } ?: style,
         onTextLayout = { layout = it },
         modifier = modifier.pointerInput(text, onLongPress) {
             detectTapGestures(
@@ -165,7 +171,11 @@ private fun MdText(text: AnnotatedString, modifier: Modifier = Modifier, style: 
 @Composable
 fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
     val doc = remember(markdown) { mdParser.parse(markdown) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { Blocks(doc) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Blocks(doc)
+        // A list or code block at the end has no paragraph to carry the tail.
+        LocalMdTone.current?.let { if (doc.lastChild !is Paragraph) MdText(it.tail) }
+    }
 }
 
 @Composable
@@ -191,7 +201,10 @@ private fun Block(node: Node) {
                 ),
             )
         }
-        is Paragraph -> MdText(inlineText(node))
+        is Paragraph -> {
+            val tail = LocalMdTone.current?.tail?.takeIf { node.next == null && node.parent is Document }
+            MdText(if (tail == null) inlineText(node) else inlineText(node) + tail)
+        }
         is BulletList, is OrderedList -> MdList(node)
         is BlockQuote -> Row(Modifier.height(IntrinsicSize.Min)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(ChatColors.composerLine))

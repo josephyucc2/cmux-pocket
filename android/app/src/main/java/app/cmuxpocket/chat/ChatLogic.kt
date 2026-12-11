@@ -12,9 +12,9 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-private val KNOWN_KINDS = setOf("user", "text", "thinking", "tool", "tool_result", "compactSummary")
+private val KNOWN_KINDS = setOf("user", "text", "thinking", "narration", "tool", "tool_result", "compactSummary")
 /** Kinds that always make a row of their own. */
-private val SINGLE_KINDS = setOf("user", "text", "compactSummary")
+private val SINGLE_KINDS = setOf("user", "text", "narration", "compactSummary")
 
 /** Dedupes by id keeping order; a repeated id replaces the earlier item in place. */
 fun mergeChatItems(current: List<ChatItem>, incoming: List<ChatItem>, reset: Boolean): List<ChatItem> {
@@ -30,7 +30,7 @@ private val LISTING_TOOLS = setOf("read", "grep", "glob", "ls")
 fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: List<String>): List<ChatRow> {
     val known = items.filter { it.kind in KNOWN_KINDS }
     val results = known.filter { it.kind == "tool_result" && it.toolId != null }.associateBy { it.toolId }
-    // A block is a single user/text/summary item or a run of thinking/tool/tool_result items.
+    // A block is a single user/text/narration/summary item or a run of thinking/tool/tool_result items.
     val blocks = mutableListOf<MutableList<ChatItem>>()
     for (item in known) {
         val last = blocks.lastOrNull()
@@ -41,6 +41,10 @@ fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: Li
         val block = group[0]
         if (block.kind == "compactSummary") {
             rows += ChatRow.Summary(block.id + "#summary", block.text.orEmpty(), block.timestamp)
+            return@forEachIndexed
+        }
+        if (block.kind == "narration") {
+            rows += ChatRow.Narration(block.id + "#narration", block.text.orEmpty())
             return@forEachIndexed
         }
         if (block.kind == "user" || block.kind == "text") {

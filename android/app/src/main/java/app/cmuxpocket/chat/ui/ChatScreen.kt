@@ -51,6 +51,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -307,6 +309,7 @@ private fun MessageList(
                     if (row.key in footers) Box(Modifier.height(48.dp)) { if (row.key in finished) CopyIconButton(row.markdown) }
                 }
                 is ChatRow.Thinking -> ThinkingLine(row, expanded)
+                is ChatRow.Narration -> NarrationText(row)
                 is ChatRow.Summary -> SummaryCard(row, expanded)
                 is ChatRow.Tools -> {
                     ToolsBlock(row, expanded)
@@ -420,6 +423,18 @@ private fun ThinkingLine(row: ChatRow.Thinking, expanded: SnapshotStateMap<Strin
             if (row.text.isBlank()) Text(stringResource(R.string.chat_thinking_empty), color = ChatColors.ink3, fontSize = 14.sp, fontStyle = FontStyle.Italic)
             else Text(row.text, color = ChatColors.ink3, fontSize = 14.sp, lineHeight = 21.sp)
         }
+    }
+}
+
+/** Claude Code's progress summary, as the terminal shows it: quieter than a reply, with a faint tag at the end. */
+@Composable
+private fun NarrationText(row: ChatRow.Narration) {
+    val context = LocalContext.current
+    val tag = stringResource(R.string.chat_narration_tag)
+    val tone = remember(tag) { MdTone(ChatColors.ink2, AnnotatedString(" $tag", SpanStyle(color = ChatColors.ink3, fontSize = 12.sp))) }
+    // Long press copies the summary without the tag.
+    CompositionLocalProvider(LocalMdTone provides tone, LocalMdLongPress provides { copyText(context, row.markdown) }) {
+        MarkdownText(row.markdown, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
     }
 }
 

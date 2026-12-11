@@ -265,5 +265,5 @@
     <string name="onboarding_tailscale_hint">手机走 Tailscale 时，先在 Mac 上执行 %1$s。</string>
     <string name="onboarding_scan_qr">扫描二维码</string>
     <string name="onboarding_skip">暂时跳过</string>
-
+    <string name="chat_narration_tag">· 摘要</string>
 </resources>

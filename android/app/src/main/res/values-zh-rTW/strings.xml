@@ -2,4 +2,5 @@
 <resources>
     <string name="bubble_copy_single_line">複製成一行</string>
     <string name="canvas_copy_preserved_newlines">含多行，已保留換行</string>
+    <string name="chat_narration_tag">· 摘要</string>
 </resources>
