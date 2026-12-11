@@ -44,14 +44,18 @@ class ChatLogicTest {
         assertTrue(promptAnswerable("", expanded = false))
     }
 
-    @Test fun onlyARefusedAnswerToTheSameQuestionKeepsTheCardOpen() {
-        fun prompt(id: String, question: String = "Do you want to proceed?") = ChatPrompt(id, question, "body", emptyList())
+    @Test fun onlyARefusedAnswerToTheSameQuestionAndBodyKeepsTheCardOpen() {
+        fun prompt(id: String, question: String = "Do you want to proceed?", body: String = "rm -r build") = ChatPrompt(id, question, body, emptyList())
         val old = prompt("p1")
         assertEquals("p1", promptFoldKey(null, null, old, refused = false))
         // The next dialog after an accepted answer starts folded, even with the same question.
         assertEquals("p2", promptFoldKey(old, "p1", prompt("p2"), refused = false))
         assertEquals("p1", promptFoldKey(old, "p1", prompt("p2"), refused = true))
         assertEquals("p2", promptFoldKey(old, "p1", prompt("p2", "Do you want to create a.md?"), refused = true))
+        // Every Bash dialog asks the same question; another command must be read first.
+        assertEquals("p2", promptFoldKey(old, "p1", prompt("p2", body = "rm -r src"), refused = true))
+        // The same text wrapped at another width is still the same text.
+        assertEquals("p1", promptFoldKey(old, "p1", prompt("p2", "Do you want to\n proceed?", "rm -r\n  build"), refused = true))
         // Reading the kept dialog again does not fold it.
         assertEquals("p1", promptFoldKey(prompt("p2"), "p1", prompt("p2"), refused = false))
         assertNull(promptFoldKey(old, "p1", null, refused = true))

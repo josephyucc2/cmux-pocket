@@ -284,13 +284,20 @@ fun promptAnswerable(body: String, expanded: Boolean): Boolean =
 
 /**
  * The key a permission card's fold state is kept under. Normally the prompt id, so a new dialog starts folded (and
- * locked). After a [refused] answer the same question keeps the old key: the user had it open and was just reading it.
+ * locked). After a [refused] answer the old key stays only if question and body still read the same: every Bash dialog
+ * asks "Do you want to proceed?", so the question alone would leave a command nobody has read open to a second tap.
  */
 fun promptFoldKey(old: ChatPrompt?, oldKey: String?, new: ChatPrompt?, refused: Boolean): String? = when {
     new == null -> null
-    oldKey != null && (new.promptId == old?.promptId || refused && new.question == old?.question) -> oldKey
+    oldKey != null && (new.promptId == old?.promptId || refused && old != null && sameText(new, old)) -> oldKey
     else -> new.promptId
 }
+
+private val WHITESPACE = Regex("\\s+")
+
+/** Ignores whitespace: a terminal resize wraps the same text differently. */
+private fun sameText(a: ChatPrompt, b: ChatPrompt): Boolean =
+    a.question.replace(WHITESPACE, "") == b.question.replace(WHITESPACE, "") && a.body.replace(WHITESPACE, "") == b.body.replace(WHITESPACE, "")
 
 fun composeMessage(text: String, paths: List<String>): String =
     (listOfNotNull(text.trimEnd().takeIf { it.isNotBlank() }) + paths).joinToString("\n")

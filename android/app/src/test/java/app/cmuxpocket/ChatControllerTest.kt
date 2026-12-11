@@ -47,9 +47,9 @@ class ChatControllerTest {
     }
 
     private fun userItem(id: String, t: String) = buildJsonObject { put("id", id); put("kind", "user"); put("text", t) }
-    private fun menu(id: String = "p1", question: String = "ok?") = buildJsonObject {
+    private fun menu(id: String = "p1", question: String = "ok?", body: String = "") = buildJsonObject {
         put("prompt", buildJsonObject {
-            put("prompt_id", id); put("question", question)
+            put("prompt_id", id); put("question", question); put("body", body)
             put("options", JsonArray(listOf(buildJsonObject { put("key", "1"); put("label", "Yes") })))
         })
         put("input_ready", false)
@@ -278,6 +278,24 @@ class ChatControllerTest {
         assertEquals("p2", f.calls.last { it.method == "chat.answer" }.params["prompt_id"]!!.jsonPrimitive.content)
         assertEquals("p3", f.controller.state.value.promptKey)
         assertFalse(f.controller.state.value.promptChanged)
+    }
+
+    @Test fun refusedAnswerToAnotherCommandLocksTheCardAgain() = runTest {
+        fun command(last: String) = (1..PROMPT_BODY_LINES).joinToString("\n") { "line $it" } + "\n$last"
+        for ((newBody, open) in listOf(command("rm -r src") to false, command("rm -r\n  build") to true)) {
+            val f = Fixture(this); f.standard(menu(body = command("rm -r build")))
+            f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+            runCurrent()
+            // What the card does when the user opens it.
+            val expanded = mapOf(f.controller.state.value.promptKey to true)
+            f.handlers["chat.answer"] = { throw refusal }
+            f.handlers["chat.prompt"] = { menu("p2", body = newBody) }
+            f.controller.answer(f.controller.state.value.prompt!!.options.first())
+            runCurrent()
+            val s = f.controller.state.value
+            assertEquals(open, promptAnswerable(s.prompt!!.body, expanded[s.promptKey] == true))
+            assertTrue(s.promptChanged)
+        }
     }
 
     @Test fun refusedAnswerToAnotherQuestionFoldsAndAVanishedMenuIsReported() = runTest {
