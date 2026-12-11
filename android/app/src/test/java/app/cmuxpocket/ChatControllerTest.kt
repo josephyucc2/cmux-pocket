@@ -47,9 +47,9 @@ class ChatControllerTest {
     }
 
     private fun userItem(id: String, t: String) = buildJsonObject { put("id", id); put("kind", "user"); put("text", t) }
-    private fun menu() = buildJsonObject {
+    private fun menu(id: String = "p1", question: String = "ok?") = buildJsonObject {
         put("prompt", buildJsonObject {
-            put("prompt_id", "p1"); put("question", "ok?")
+            put("prompt_id", id); put("question", question)
             put("options", JsonArray(listOf(buildJsonObject { put("key", "1"); put("label", "Yes") })))
         })
         put("input_ready", false)
@@ -249,16 +249,71 @@ class ChatControllerTest {
         assertFalse(s.awaitingChoice)
     }
 
-    @Test fun answerErrorShowsMessage() = runTest {
+    private val refusal = Exception("RPC Error: {\"code\":-32602,\"message\":\"the menu has changed\"}")
+
+    @Test fun refusedAnswerSaysSoAndKeepsTheSameQuestionOpen() = runTest {
         val f = Fixture(this); f.standard(menu())
-        f.handlers["chat.answer"] = { error("-32602") }
         f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
         runCurrent()
+        assertEquals("p1", f.controller.state.value.promptKey)
+        f.handlers["chat.answer"] = { throw refusal }
+        f.handlers["chat.prompt"] = { menu("p2") }
         f.controller.answer(f.controller.state.value.prompt!!.options.first())
         runCurrent()
+        // Still so after the two-second poll read the same dialog again.
+        repeat(2) {
+            val s = f.controller.state.value
+            assertEquals("p2", s.prompt?.promptId)
+            assertEquals("p1", s.promptKey)
+            assertTrue(s.promptChanged)
+            assertFalse(s.answering)
+            assertNull(s.error)
+            advanceTimeBy(2_100); runCurrent()
+        }
+        // The second try carries the new id; the dialog after it starts folded again, without the notice.
+        f.handlers["chat.answer"] = { ok }
+        f.handlers["chat.prompt"] = { menu("p3") }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        settle()
+        assertEquals("p2", f.calls.last { it.method == "chat.answer" }.params["prompt_id"]!!.jsonPrimitive.content)
+        assertEquals("p3", f.controller.state.value.promptKey)
+        assertFalse(f.controller.state.value.promptChanged)
+    }
+
+    @Test fun refusedAnswerToAnotherQuestionFoldsAndAVanishedMenuIsReported() = runTest {
+        val f = Fixture(this); f.standard(menu())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        runCurrent()
+        f.handlers["chat.answer"] = { throw refusal }
+        f.handlers["chat.prompt"] = { menu("p2", "other?") }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        runCurrent()
+        assertEquals("p2", f.controller.state.value.promptKey)
+        assertTrue(f.controller.state.value.promptChanged)
+        f.handlers["chat.prompt"] = { ready }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        runCurrent()
+        assertNull(f.controller.state.value.prompt)
+        assertFalse(f.controller.state.value.promptChanged)
         assertEquals("選單已變動，請再看一次", f.controller.state.value.error)
         f.controller.consumeError()
         assertNull(f.controller.state.value.error)
+    }
+
+    @Test fun lostConnectionKeepsTheCard() = runTest {
+        val f = Fixture(this); f.standard(menu())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        runCurrent()
+        f.handlers["chat.answer"] = { error("timeout") }
+        f.handlers["chat.prompt"] = { error("timeout") }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        runCurrent()
+        val s = f.controller.state.value
+        assertEquals("沒有收到回應，請確認對話框是否還在", s.error)
+        assertEquals("p1", s.prompt?.promptId)
+        assertEquals("p1", s.promptKey)
+        assertFalse(s.promptChanged)
+        assertFalse(s.answering)
     }
 
     @Test fun unreadableScreenIsNeverTypedIntoWhileWorking() = runTest {

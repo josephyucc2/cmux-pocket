@@ -215,6 +215,13 @@ async fn answer_validates_against_the_current_screen() {
     }
     assert!(backend.sent_inputs().is_empty(), "nothing may be typed on a mismatch");
 
+    // Another command behind the same question is refused, a resize of the same dialog is not.
+    backend.set_screen_text(SURFACE, &MENU.replace("push origin demo", "push origin main"));
+    let other = rpc(&mut ws, "chat.answer", json!({"surface_id": SURFACE, "key": "1", "prompt_id": prompt_id})).await;
+    assert_eq!(other["error"]["code"], -32602, "{other}");
+    assert!(backend.sent_inputs().is_empty());
+    backend.set_screen_text(SURFACE, &MENU.replace("────────────────────", "──────────").replace("push origin", "push\n   origin"));
+
     let good = rpc(
         &mut ws,
         "chat.answer",

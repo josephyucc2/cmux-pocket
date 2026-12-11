@@ -282,6 +282,16 @@ const val PROMPT_BODY_LINES = 12
 fun promptAnswerable(body: String, expanded: Boolean): Boolean =
     expanded || body.lines().size <= PROMPT_BODY_LINES
 
+/**
+ * The key a permission card's fold state is kept under. Normally the prompt id, so a new dialog starts folded (and
+ * locked). After a [refused] answer the same question keeps the old key: the user had it open and was just reading it.
+ */
+fun promptFoldKey(old: ChatPrompt?, oldKey: String?, new: ChatPrompt?, refused: Boolean): String? = when {
+    new == null -> null
+    oldKey != null && (new.promptId == old?.promptId || refused && new.question == old?.question) -> oldKey
+    else -> new.promptId
+}
+
 fun composeMessage(text: String, paths: List<String>): String =
     (listOfNotNull(text.trimEnd().takeIf { it.isNotBlank() }) + paths).joinToString("\n")
 
@@ -290,6 +300,9 @@ fun defaultChatMode(surface: SurfaceInfo): Boolean = surface.agentKind == "claud
 
 /** Gateway error code: the session's Shift+Tab cycle does not have the requested mode. */
 const val MODE_UNSUPPORTED = -32041
+
+/** Gateway error code: the request was turned down; for `chat.answer`, nothing was typed. */
+const val INVALID_PARAMS = -32602
 
 /** Code and message of a Gateway error; CmuxWebSocketClient throws it as "RPC Error: {json}". */
 fun rpcError(e: Exception): Pair<Int?, String?> = runCatching {

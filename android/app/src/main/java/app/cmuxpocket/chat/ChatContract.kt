@@ -95,6 +95,10 @@ data class ChatUiState(
     val awaitingChoice: Boolean = false,
     /** Parsed menu; null while [awaitingChoice] means "could not read it, use the terminal". */
     val prompt: ChatPrompt? = null,
+    /** Key for the card's fold and scroll state, see [promptFoldKey]. */
+    val promptKey: String? = null,
+    /** The last answer was refused because the dialog had changed; [prompt] is what is on screen now. */
+    val promptChanged: Boolean = false,
     /** An answer was sent; option buttons stay disabled until the next menu read. */
     val answering: Boolean = false,
     val draft: String = "",

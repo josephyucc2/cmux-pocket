@@ -36,6 +36,7 @@
     <string name="chat_output_full">看完整輸出（%1$d 行）</string>
     <string name="chat_output_less">收合輸出</string>
     <string name="chat_output_truncated">內容過長，已截斷</string>
+    <string name="chat_choice_changed">對話框內容變了，請再確認一次</string>
     <string name="chat_choice_title">Claude 在等你選擇</string>
     <string name="chat_choice_unreadable">到終端操作 →</string>
     <string name="chat_choice_terminal">也可到終端操作 →</string>

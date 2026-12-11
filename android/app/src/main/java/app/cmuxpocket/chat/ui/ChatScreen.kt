@@ -47,8 +47,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -204,7 +206,8 @@ fun ChatScreen(
         val maxCardHeight = maxHeight * 0.6f
         Column(Modifier.fillMaxSize()) {
             ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage, needsMeBadge) { mcpOpen = true }
-            if (state.awaitingChoice) ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight))
+            // A new dialog starts at the top of its card, not where the previous one was scrolled to.
+            if (state.awaitingChoice) key(state.promptKey) { ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight)) }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     !state.hasSession && !state.loading -> Column(
@@ -623,7 +626,7 @@ private fun ChoiceCard(
             Text(prompt.question, color = ChatColors.waitInk, fontSize = 15.sp, lineHeight = 23.sp, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
             if (prompt.body.isNotBlank()) {
                 val bodyLines = remember(prompt.body) { prompt.body.lines() }
-                val allKey = "prompt:${prompt.promptId}"
+                val allKey = "prompt:${state.promptKey}"
                 val all = expanded[allKey] == true
                 Column(Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ChatColors.bg).padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Text(
@@ -637,9 +640,14 @@ private fun ChoiceCard(
                     }
                 }
             }
-            // Keyed by promptId, so a new prompt starts folded (and locked) again.
-            val readable = promptAnswerable(prompt.body, expanded["prompt:${prompt.promptId}"] == true)
+            val readable = promptAnswerable(prompt.body, expanded["prompt:${state.promptKey}"] == true)
             val enabled = readable && !state.answering
+            if (state.promptChanged) {
+                Text(
+                    stringResource(R.string.chat_choice_changed), color = ChatColors.amber, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             if (!readable) {
                 Text(stringResource(R.string.chat_choice_expand_first), color = ChatColors.waitInk, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
             }

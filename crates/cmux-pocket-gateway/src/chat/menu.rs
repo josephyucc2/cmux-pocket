@@ -112,7 +112,7 @@ pub(super) fn last_input_box(lines: &[String]) -> Option<(usize, usize)> {
     found
 }
 
-fn fnv1a(parts: &[&str]) -> String {
+fn fnv1a(parts: &[String]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for part in parts {
         for b in part.bytes().chain(std::iter::once(0)) {
@@ -121,6 +121,26 @@ fn fnv1a(parts: &[&str]) -> String {
         }
     }
     format!("{hash:016x}")
+}
+
+/// Dialog text minus everything that only depends on the terminal width: line breaks and indentation, `│` gutters,
+/// full-width rules, and the -/+ Claude repeats on each wrapped row of a diff line. The phone switching between
+/// terminal and chat resizes the terminal, and the dialog the user just read must keep its id.
+/// shortcut: texts that differ only in whitespace share an id, send a width-aware id if that ever matters.
+fn without_layout(text: &str) -> String {
+    let mut out = String::new();
+    let mut marker = None;
+    for line in text.lines() {
+        let mut row = line.trim_start();
+        let numbered = row.trim_start_matches(|c: char| c.is_ascii_digit());
+        if numbered.len() < row.len() && numbered.starts_with(' ') {
+            marker = numbered.trim_start().chars().next().filter(|c| matches!(c, '-' | '+'));
+        } else if let Some(m) = marker {
+            row = row.strip_prefix(m).unwrap_or(row);
+        }
+        out.extend(row.chars().filter(|&c| !c.is_whitespace() && !matches!(c, '│' | '─' | '━' | '╌')));
+    }
+    out
 }
 
 /// The last run of options numbered 1, 2, 3, ... that has exactly one `❯`.
@@ -232,10 +252,10 @@ pub fn parse_menu(screen: &str) -> MenuState {
         .zip(labels)
         .map(|(o, l)| (o.num.to_string(), l))
         .collect();
-    let mut parts: Vec<&str> = vec![&question, &body];
+    let mut parts = vec![without_layout(&question), without_layout(&body)];
     for (k, l) in &options {
-        parts.push(k);
-        parts.push(l);
+        parts.push(k.clone());
+        parts.push(without_layout(l));
     }
     MenuState {
         prompt: Some(Prompt {
@@ -338,6 +358,99 @@ mod tests {
         assert_eq!(a.prompt_id, b.prompt_id);
         let other = base.replace("demo\n", "prod\n");
         assert_ne!(a.prompt_id, state(&other).prompt.unwrap().prompt_id);
+    }
+
+    fn id(screen: &str) -> String {
+        state(screen).prompt.expect("menu").prompt_id
+    }
+
+    /// A dialog at one terminal width; `{dash}` is the dashed rule Claude draws as wide as the terminal.
+    fn resized(width: usize, rows: &str) -> String {
+        format!("{}\n{}", "─".repeat(width), rows.replace("{dash}", &"╌".repeat(width)))
+    }
+
+    // Rows as Claude Code 2.1.345 drew them before and after a terminal resize.
+    #[test]
+    fn prompt_id_survives_a_resize_of_a_bash_dialog() {
+        let wide = resized(110, "\
+ Bash command
+ Create demo dir, touch two files, list them
+{dash}
+ │ mkdir -p /tmp/zz-demo-dir && touch /tmp/zz-demo-dir/file-number-one /tmp/zz-demo-dir/file-number-two && ls
+ │  -la /tmp/zz-demo-dir
+{dash}
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and allow /tmp access and mkdir -p /tmp/zz-demo-dir and touch /tmp/zz-demo-dir/file-number-one
+      /tmp/zz-demo-dir/file-number-two commands
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel");
+        let narrow = resized(52, "\
+ Bash command
+ Create demo dir, touch two files, list them
+{dash}
+ │ mkdir -p /tmp/zz-demo-dir && touch
+ │  /tmp/zz-demo-dir/file-number-one
+ │  /tmp/zz-demo-dir/file-number-two && ls -la
+ │  /tmp/zz-demo-dir
+{dash}
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and allow /tmp access and mkdir -p
+      /tmp/zz-demo-dir and touch
+      /tmp/zz-demo-dir/file-number-one
+      /tmp/zz-demo-dir/file-number-two commands
+   3. Yes, and switch to auto mode · auto mode
+      handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel");
+        assert_eq!(id(&wide), id(&narrow));
+        assert_ne!(id(&wide), id(&wide.replace("ls\n │  -la", "rm\n │  -la")));
+    }
+
+    #[test]
+    fn prompt_id_survives_a_resize_of_a_wrapped_diff() {
+        let wide = resized(100, "\
+ Edit file
+ mock/index.html
+
+{dash}
+ 29 -  /* 頂部共 80px：標題＋狀態一欄，「對話｜終端」小切換在右側。點擊範圍都 ≥48dp */
+ 30 -  .bar { height: 56px; padding: 0 12px 0 4px; display: flex; align-items: center; gap: 4px; fle
+    -x: none; border-bottom: 1px solid var(--line); }
+ 30 +  .bar { height: 60px; padding: 0 12px 0 6px; display: flex; align-items: center; gap: 6px; fle
+    +x: none; border-bottom: 1px solid var(--line); }
+{dash}
+ Do you want to make this edit to index.html?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this
+      session (shift+tab)
+   3. No");
+        let narrow = resized(64, "\
+ Edit file
+ mock/index.html
+
+{dash}
+ 29 -  /* 頂部共 80px：標題＋狀態一欄，「對話｜終端」小切換在右
+    -側。點擊範圍都 ≥48dp */
+ 30 -  .bar { height: 56px; padding: 0 12px 0 4px; display: flex
+    -; align-items: center; gap: 4px; flex: none; border-bottom:
+    - 1px solid var(--line); }
+ 30 +  .bar { height: 60px; padding: 0 12px 0 6px; display: flex
+    +; align-items: center; gap: 6px; flex: none; border-bottom:
+    + 1px solid var(--line); }
+{dash}
+ Do you want to make this edit to index.html?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits
+      and common file commands) for this session (shift+tab)
+   3. No");
+        assert_eq!(id(&wide), id(&narrow));
+        assert_ne!(id(&wide), id(&wide.replace("29 -", "29 +")), "added and removed lines differ");
+        assert_ne!(id(&wide), id(&wide.replace("60px", "61px")));
     }
 
     #[test]

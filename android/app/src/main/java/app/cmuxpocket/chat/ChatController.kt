@@ -67,6 +67,8 @@ private class SurfaceChat {
     var sendingNow = false
     var awaiting = false
     var prompt: ChatPrompt? = null
+    var promptKey: String? = null
+    var promptChanged = false
     var answering = false
     var model: String? = null
     var effort: String? = null
@@ -154,7 +156,7 @@ class ChatController(
         val s = surfaceId?.let { chatOf(it) }
         val needs = status == SurfaceAgentStatus.NEEDS_INPUT
         if (s != null) {
-            if (!needs) clearPrompt(s) else if (changed || !wasNeeds) { s.awaiting = true; s.prompt = null }
+            if (!needs) clearPrompt(s) else if (changed || !wasNeeds) { s.awaiting = true; showPrompt(s, null) }
             prunePending(s)
             refreshRows(s)
         }
@@ -181,7 +183,13 @@ class ChatController(
         publish()
     }
 
-    private fun clearPrompt(s: SurfaceChat) { s.awaiting = false; s.prompt = null; s.answering = false }
+    private fun clearPrompt(s: SurfaceChat) { s.awaiting = false; showPrompt(s, null); s.answering = false }
+
+    private fun showPrompt(s: SurfaceChat, prompt: ChatPrompt?, refused: Boolean = false) {
+        s.promptKey = promptFoldKey(s.prompt, s.promptKey, prompt, refused)
+        if (refused || prompt?.promptId != s.prompt?.promptId) s.promptChanged = refused && prompt != null
+        s.prompt = prompt
+    }
 
     private suspend fun loadLoop(sid: String) {
         while (true) {
@@ -254,7 +262,7 @@ class ChatController(
         val s = sid?.let { surfaces[it] }
         _state.value = if (sid == null || s == null) ChatUiState(loading = false, error = error) else ChatUiState(
             surfaceId = sid, loading = !s.loaded, hasSession = s.hasSession, status = status, rows = s.rows,
-            awaitingChoice = s.awaiting, prompt = s.prompt, answering = s.answering, draft = s.draft,
+            awaitingChoice = s.awaiting, prompt = s.prompt, promptKey = s.promptKey, promptChanged = s.promptChanged, answering = s.answering, draft = s.draft,
             attachments = s.attachments, sending = s.sending, error = error,
             canSendNow = canSendNow(status, s.awaiting, s.pending.map { it.queued }), sendingNow = s.sendingNow,
             model = s.model, effort = s.effort, defaultModel = s.defaultModel, slashBusy = s.modelBusy || s.mcp.busy, slashCommands = s.commands ?: SLASH_COMMANDS, mode = s.mode, unsupportedModes = s.unsupportedModes,
@@ -264,7 +272,7 @@ class ChatController(
 
     private fun fail(message: String) { error = message; publish() }
 
-    private suspend fun readPrompt(sid: String, afterAnswer: Boolean = false) {
+    private suspend fun readPrompt(sid: String, afterAnswer: Boolean = false, refused: Boolean = false) {
         val s = chatOf(sid)
         var prompt: ChatPrompt? = null
         var ready = false
@@ -275,14 +283,16 @@ class ChatController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            prompt = null; ready = false
+            // A failed read says nothing about the dialog: keep the card. The Gateway checks every answer anyway.
+            prompt = s.prompt; ready = false
         }
         // A read that started before the answer still shows the old menu; it must not re-enable the buttons.
         if (sid != cur || (s.answering && !afterAnswer)) return
         // An agent flagged "needs input" that is really at the normal prompt must not lock the composer.
         s.awaiting = prompt != null || (!ready && status == SurfaceAgentStatus.NEEDS_INPUT)
-        s.prompt = prompt
+        showPrompt(s, prompt, refused)
         s.answering = false
+        if (refused && prompt == null) error = "選單已變動，請再看一次"
         publish()
     }
 
@@ -299,9 +309,11 @@ class ChatController(
         val s = chatOf(sid)
         if (s.answering || !s.awaiting) return
         s.answering = true
+        s.promptChanged = false
         val promptId = s.prompt?.promptId
         publish()
         scope.launch {
+            var refused = false
             chatOf(sid).inputMutex.withLock {
                 try {
                     callRpc("chat.answer", buildJsonObject {
@@ -311,10 +323,12 @@ class ChatController(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    fail("選單已變動，請再看一次")
+                    refused = rpcError(e).first == INVALID_PARAMS
+                    // A timeout or a lost connection: the key may or may not have reached Claude.
+                    if (!refused) fail("沒有收到回應，請確認對話框是否還在")
                 }
             }
-            readPrompt(sid, afterAnswer = true)
+            readPrompt(sid, afterAnswer = true, refused)
         }
     }
 
@@ -525,7 +539,7 @@ class ChatController(
         // Enter would pick the menu's default option, so never type while a menu may be open.
         if (prompt != null) {
             s.awaiting = true
-            s.prompt = prompt
+            showPrompt(s, prompt)
             fail("Claude 正在等你選擇，$kept")
             return false
         }

@@ -6,6 +6,7 @@ use cmux_pocket_cmux::{CmuxError, TerminalInputKind};
 use cmux_pocket_protocol::rpc::{CODE_BACKEND_UNAVAILABLE, CODE_INVALID_PARAMS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use tracing::info;
 
 use crate::chat::files::{self, MAX_UPLOAD_BYTES};
 use crate::chat::{self, menu, mode, slash};
@@ -161,28 +162,37 @@ async fn answer(
     surface_id: &str,
     params: &Value,
 ) -> Result<(), GatewayError> {
+    // Never the dialog's text: commands can hold secrets.
+    let log = |result: &str| info!(surface = surface_id, result, "chat.answer");
     let key = match params.get("key") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     };
     if !matches!(key.as_bytes(), [b'1'..=b'9']) {
+        log("refused: bad key");
         return fail(ctx, id_val, CODE_INVALID_PARAMS, "key must be a single digit 1-9").await;
     }
     let screen = match ctx.backend.read_screen_text(surface_id, SCREEN_LINES).await {
         Ok(s) => s,
-        Err(e) => return backend_fail(ctx, id_val, e).await,
+        Err(e) => {
+            log("failed: screen unreadable");
+            return backend_fail(ctx, id_val, e).await;
+        }
     };
     // Re-read the screen: the menu the user saw may be gone or have changed.
     let Some(prompt) = menu::parse_menu(&screen).prompt else {
+        log("refused: no menu");
         return fail(ctx, id_val, CODE_INVALID_PARAMS, "no menu is waiting for an answer").await;
     };
     if !prompt.options.iter().any(|(k, _)| *k == key) {
+        log("refused: not an option");
         return fail(ctx, id_val, CODE_INVALID_PARAMS, "key is not one of the options").await;
     }
     // The id covers the dialog content the user was shown; without it there is
     // no proof they saw what they are approving.
     if params.get("prompt_id").and_then(Value::as_str) != Some(prompt.prompt_id.as_str()) {
+        log("refused: menu changed");
         return fail(ctx, id_val, CODE_INVALID_PARAMS, "the menu has changed").await;
     }
     match ctx
@@ -191,12 +201,16 @@ async fn answer(
         .await
     {
         Ok(()) => {
+            log("sent");
             ctx.health.mark_healthy();
             ok(ctx, id_val, json!({"status": "ok"})).await?;
             ctx.callbacks.request_priority_refresh(surface_id.to_string());
             Ok(())
         }
-        Err(e) => backend_fail(ctx, id_val, e).await,
+        Err(e) => {
+            log("failed: key not sent");
+            backend_fail(ctx, id_val, e).await
+        }
     }
 }
 
