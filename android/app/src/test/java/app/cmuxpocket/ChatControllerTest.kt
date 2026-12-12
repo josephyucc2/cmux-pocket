@@ -36,6 +36,7 @@ class ChatControllerTest {
             updates,
             { null },
             StandardTestDispatcher(scope.testScheduler),
+            now = { scope.testScheduler.currentTime },
         )
         fun count(method: String) = calls.count { it.method == method }
         fun inputs() = calls.filter { it.method == "mobile.terminal.input" }.map { it.params["text"]!!.jsonPrimitive.content }
@@ -247,6 +248,48 @@ class ChatControllerTest {
         val s = f.controller.state.value
         assertFalse(s.answering)
         assertFalse(s.awaitingChoice)
+    }
+
+    @Test fun anAnswerThatLeadsToTheNextQuestionKeepsTheCardOpen() = runTest {
+        val f = Fixture(this); f.standard(menu("q1", "Which color?"))
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        runCurrent()
+        assertEquals("q1", f.controller.state.value.prompt?.promptId)
+        // Claude moves on to the next question and the agent state says "working" while it draws it.
+        f.handlers["chat.prompt"] = { menu("q2", "Which fruit?") }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        assertEquals("q2", f.controller.state.value.prompt?.promptId)
+        assertTrue(f.controller.state.value.awaitingChoice)
+        assertFalse(f.controller.state.value.answering)
+        // Answering again lands on the Submit page of the same dialog.
+        f.handlers["chat.prompt"] = { menu("submit", "Send these answers?") }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        settle()
+        assertEquals("submit", f.controller.state.value.prompt?.promptId)
+        // The last answer is in and the screen shows the ordinary input box: the card goes away.
+        f.handlers["chat.prompt"] = { ready }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        settle()
+        assertNull(f.controller.state.value.prompt)
+        assertFalse(f.controller.state.value.awaitingChoice)
+    }
+
+    @Test fun aScreenStillBetweenPagesHoldsTheCardOnlyForTheGraceWindow() = runTest {
+        val f = Fixture(this); f.standard(menu("q1"))
+        f.controller.bind("a", true, true, SurfaceAgentStatus.NEEDS_INPUT)
+        runCurrent()
+        // Claude is redrawing: the read finds neither a menu nor the input box.
+        f.handlers["chat.prompt"] = { buildJsonObject { put("prompt", JsonNull); put("input_ready", false) } }
+        f.controller.answer(f.controller.state.value.prompt!!.options.first())
+        f.controller.bind("a", true, true, SurfaceAgentStatus.WORKING)
+        settle()
+        assertNull(f.controller.state.value.prompt)
+        assertTrue(f.controller.state.value.awaitingChoice)
+        // Still nothing to answer after the grace window: the next poll stops locking the composer.
+        advanceTimeBy(15_100 + 2_100); runCurrent()
+        assertFalse(f.controller.state.value.awaitingChoice)
     }
 
     private val refusal = Exception("RPC Error: {\"code\":-32602,\"message\":\"the menu has changed\"}")

@@ -70,6 +70,8 @@ private class SurfaceChat {
     var promptKey: String? = null
     var promptChanged = false
     var answering = false
+    /** Monotonic ms of the last answer, while a dialog may still be switching pages. */
+    var answeredAt: Long? = null
     var model: String? = null
     var effort: String? = null
     /** From `chat.commands`; null until fetched (or on an old Gateway). */
@@ -94,6 +96,8 @@ private const val READ_CHUNK = 512 * 1024
 /** A pending prompt the transcript never echoes recognizably is dropped after this. */
 private const val PENDING_TIMEOUT_MS = 5 * 60_000L
 private const val ECHO_MS = 2_000L
+/** Keep watching the screen this long after an answer: the next page of a dialog may still be drawn. */
+private const val ANSWER_GRACE_MS = 15_000L
 private const val SEND_NOW_TIMEOUT_MS = 10_000L
 /** Claude Code's chat:sendNow chord (2.1.275+), one key per call: cmux pastes longer text and drops control keys. */
 private val SEND_NOW_KEYS = listOf("\u0018", "\u0013")
@@ -115,6 +119,8 @@ class ChatController(
     updates: Flow<JsonObject>,
     private val openStream: (Uri) -> InputStream?,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Monotonic milliseconds; injectable so a test can let the answer grace window expire. */
+    private val now: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : ChatActions {
     private val json = Json { ignoreUnknownKeys = true }
     private val surfaces = HashMap<String, SurfaceChat>()
@@ -126,6 +132,7 @@ class ChatController(
     private var loadJob: Job? = null
     private var unwatchJob: Job? = null
     private var promptJob: Job? = null
+    private var promptReadJob: Job? = null
 
     private val _state = MutableStateFlow(ChatUiState())
     override val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -156,7 +163,11 @@ class ChatController(
         val s = surfaceId?.let { chatOf(it) }
         val needs = status == SurfaceAgentStatus.NEEDS_INPUT
         if (s != null) {
-            if (!needs) clearPrompt(s) else if (changed || !wasNeeds) { s.awaiting = true; showPrompt(s, null) }
+            if (!needs) {
+                // A multi-question dialog reads as "working" between its pages, so the agent state
+                // alone must not drop the card: let one read of the screen decide.
+                if (s.prompt != null || s.awaiting) surfaceId?.let { requestPromptRead(it) } else clearPrompt(s)
+            } else if (changed || !wasNeeds) { s.awaiting = true; showPrompt(s, null) }
             prunePending(s)
             refreshRows(s)
         }
@@ -175,7 +186,7 @@ class ChatController(
             // [send] can discover a menu before the agent state catches up, so follow either signal.
             if (promptJob == null) promptJob = scope.launch {
                 while (true) {
-                    if (this@ChatController.status == SurfaceAgentStatus.NEEDS_INPUT || chatOf(surfaceId).awaiting) readPrompt(surfaceId)
+                    if (followsPrompt(chatOf(surfaceId))) readPrompt(surfaceId)
                     delay(2_000)
                 }
             }
@@ -184,6 +195,19 @@ class ChatController(
     }
 
     private fun clearPrompt(s: SurfaceChat) { s.awaiting = false; showPrompt(s, null); s.answering = false }
+
+    /** One screen read so the dialog, not the lagging agent state, decides whether the card stays. */
+    private fun requestPromptRead(sid: String) {
+        if (promptReadJob?.isActive == true) return
+        promptReadJob = scope.launch { readPrompt(sid) }
+    }
+
+    /** Whether the screen may still be showing a menu: agent state, a card that is up, or a just-answered dialog. */
+    private fun followsPrompt(s: SurfaceChat): Boolean =
+        status == SurfaceAgentStatus.NEEDS_INPUT || s.awaiting || s.prompt != null || withinAnswerGrace(s)
+
+    private fun withinAnswerGrace(s: SurfaceChat): Boolean =
+        s.answeredAt?.let { now() - it < ANSWER_GRACE_MS } == true
 
     private fun showPrompt(s: SurfaceChat, prompt: ChatPrompt?, refused: Boolean = false) {
         s.promptKey = promptFoldKey(s.prompt, s.promptKey, prompt, refused)
@@ -289,7 +313,8 @@ class ChatController(
         // A read that started before the answer still shows the old menu; it must not re-enable the buttons.
         if (sid != cur || (s.answering && !afterAnswer)) return
         // An agent flagged "needs input" that is really at the normal prompt must not lock the composer.
-        s.awaiting = prompt != null || (!ready && status == SurfaceAgentStatus.NEEDS_INPUT)
+        // Just after an answer, "no menu and no input box" is usually the screen mid-page: keep waiting.
+        s.awaiting = prompt != null || (!ready && (status == SurfaceAgentStatus.NEEDS_INPUT || withinAnswerGrace(s)))
         showPrompt(s, prompt, refused)
         s.answering = false
         if (refused && prompt == null) error = "選單已變動，請再看一次"
@@ -310,6 +335,7 @@ class ChatController(
         if (s.answering || !s.awaiting) return
         s.answering = true
         s.promptChanged = false
+        s.answeredAt = now()
         val promptId = s.prompt?.promptId
         publish()
         scope.launch {

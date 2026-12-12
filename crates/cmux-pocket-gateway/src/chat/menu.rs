@@ -677,4 +677,39 @@ mod tests {
         let p = state(&screen).prompt.unwrap();
         assert_eq!(p.options[0].1.chars().count(), MAX_LABEL_CHARS);
     }
+
+
+    /// AskUserQuestion with two questions. Screens copied verbatim from `fixtures-askq/`
+    /// (Claude Code 2.1.346): each page of the dialog, from its top border down.
+    const ASK_Q1: &str = "───────────────────────────────────────────────────────────────────────────────────────────────────\n  Ask  顏色   水果   Submit\n  \n  你喜歡哪個顏色？\n  ❯ 1. 紅\n       紅色\n    2. 藍\n       藍色\n    3. Type something else\n\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel";
+    const ASK_Q2: &str = "───────────────────────────────────────────────────────────────────────────────────────────────────\n  Ask  顏色 ✔   水果   Submit\n  \n  你喜歡哪種水果？\n  ❯ 1. 蘋果\n       蘋果\n    2. 香蕉\n       香蕉\n    3. Type something else\n\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel";
+    const ASK_SUBMIT: &str = "───────────────────────────────────────────────────────────────────────────────────────────────────\n  Ask  顏色 ✔   水果 ✔   Submit \n  \n  顏色:  紅\n  水果:  蘋果\n\n  ❯ 1. Submit answers\n    2. Cancel\n    \n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel";
+
+    #[test]
+    fn every_page_of_a_multi_question_dialog_is_a_menu_with_its_own_id() {
+        let want: &[(&str, &str, &[&str])] = &[
+            (ASK_Q1, "你喜歡哪個顏色？", &["紅 紅色", "藍 藍色", "Type something else"]),
+            (ASK_Q2, "你喜歡哪種水果？", &["蘋果 蘋果", "香蕉 香蕉", "Type something else"]),
+            (ASK_SUBMIT, "顏色:  紅 水果:  蘋果", &["Submit answers", "Cancel"]),
+        ];
+        let mut ids = vec![];
+        for (i, (screen, question, labels)) in want.iter().enumerate() {
+            let s = state(screen);
+            let p = s.prompt.unwrap_or_else(|| panic!("page {i} is not a menu: {screen:?}"));
+            assert!(!s.input_ready, "page {i} claims a free input box");
+            assert_eq!(p.question, *question, "page {i} question");
+            let got: Vec<&str> = p.options.iter().map(|(_, l)| l.as_str()).collect();
+            assert_eq!(got, labels.to_vec(), "page {i} options");
+            let keys: Vec<String> = p.options.iter().map(|(k, _)| k.clone()).collect();
+            assert_eq!(
+                keys,
+                (1..=labels.len()).map(|n| n.to_string()).collect::<Vec<_>>(),
+                "page {i} option keys"
+            );
+            ids.push(p.prompt_id);
+        }
+        assert_ne!(ids[0], ids[1], "question 2 must read as a new dialog");
+        assert_ne!(ids[1], ids[2], "the submit page must read as a new dialog");
+        assert_ne!(ids[0], ids[2]);
+    }
 }
