@@ -190,6 +190,16 @@ class SettingsManager(context: Context) {
         get() = decodeCommandPhrases(prefs.getString(KEY_COMMAND_PHRASES, null))
         set(value) = prefs.edit().putString(KEY_COMMAND_PHRASES, encodeCommandPhrases(value)).apply()
 
+    /** Visited tabs ([navKey]) newest first, for the hamburger quick menu. */
+    var recentTabKeys: List<String>
+        get() = prefs.getString(KEY_RECENT_TABS, null)?.split('\n')?.filter { it.isNotEmpty() }.orEmpty()
+        set(value) = prefs.edit().putString(KEY_RECENT_TABS, value.joinToString("\n")).apply()
+
+    /** Pinned tabs ([navKey]) shown in their own drawer section. */
+    var pinnedTabKeys: Set<String>
+        get() = prefs.getStringSet(KEY_PINNED_TABS, null)?.toSet().orEmpty()
+        set(value) = prefs.edit().putStringSet(KEY_PINNED_TABS, value).apply()
+
     var activeProfileId: String?
         get() = prefs.getString(KEY_ACTIVE_PROFILE, null)
         set(value) = prefs.edit().putString(KEY_ACTIVE_PROFILE, value).apply()
@@ -304,6 +314,8 @@ class SettingsManager(context: Context) {
         private const val KEY_PIP_FONT_SIZE = "pip_font_size_sp"
         private const val KEY_PIP_ADAPT_TERMINAL = "pip_adapt_terminal"
         private const val KEY_COMMAND_PHRASES = "command_phrases"
+        private const val KEY_RECENT_TABS = "recent_tab_keys"
+        private const val KEY_PINNED_TABS = "pinned_tab_keys"
         private const val KEY_ACCESSORY_KEYS = "accessory_keyboard_keys"
     }
 

@@ -352,7 +352,7 @@ class MainActivity : ComponentActivity() {
         val surfaceId = intent?.getStringExtra(AgentCompletionNotifications.extraSurfaceId) ?: return
         val workspaceId = intent.getStringExtra(AgentCompletionNotifications.extraWorkspaceId)
         android.util.Log.d("CmuxPocket", "Notification tap → workspace=$workspaceId surface=$surfaceId")
-        viewModel.navigateToSurface(workspaceId, surfaceId)
+        viewModel.navigateToSurface(workspaceId, surfaceId, chat = true)
         intent.removeExtra(AgentCompletionNotifications.extraSurfaceId)
         intent.removeExtra(AgentCompletionNotifications.extraWorkspaceId)
     }
@@ -661,7 +661,9 @@ fun CmuxApp(
     }
     val needsMe by viewModel.needsMe.collectAsState()
     val needsMeOn = gatewayCapabilities.contains("needs_me.v1")
-    val chatScreen: @Composable () -> Unit = {
+    val chatJumpKey by viewModel.chatJumpToLatest.collectAsState()
+    // Swipe is portrait-only: landscape already lists the tabs in its sidebar.
+    val chatScreen: @Composable (portrait: Boolean) -> Unit = { portrait ->
         ChatScreen(
             actions = viewModel.chat,
             title = chatTitle,
@@ -670,6 +672,19 @@ fun CmuxApp(
             onShowTerminal = { viewModel.setChatMode(false) },
             onOpenUsage = if (gatewayCapabilities.contains("usage.v1")) ({ showUsage = true }) else null,
             needsMeBadge = if (needsMeOn) app.cmuxpocket.needsme.needsMeBadge(needsMe) else null,
+            swipePrevTitle = if (portrait) swipeTarget(activeSurfaces, selectedSurfaceId, -1)?.displayTitle else null,
+            swipeNextTitle = if (portrait) swipeTarget(activeSurfaces, selectedSurfaceId, 1)?.displayTitle else null,
+            onSwipeTab = { step ->
+                swipeTarget(activeSurfaces, selectedSurfaceId, step)?.let {
+                    viewModel.selectSurface(it.id)
+                    viewModel.setChatMode(true)
+                }
+            },
+            quickSwitch = {
+                quickSwitchMenu(if (needsMeOn) needsMe else null, settingsManager.recentTabKeys, workspaces, selectedSurfaceId, System.currentTimeMillis())
+            },
+            onQuickSwitch = { viewModel.navigateToSurface(it.workspaceId, it.surfaceId, chat = true) },
+            scrollToBottomKey = chatJumpKey,
         )
     }
 
@@ -694,6 +709,11 @@ fun CmuxApp(
 
     LaunchedEffect(selectedSurfaceId) {
         terminalInputView?.clearInputTarget()
+    }
+    // Visit history for the hamburger quick menu; keyed on the tab itself, so it records once the tab is in the tree.
+    val selectedNavKey = activeSurfaces.firstOrNull { it.id == selectedSurfaceId }?.navKey
+    LaunchedEffect(selectedNavKey) {
+        selectedNavKey?.let { settingsManager.recentTabKeys = recordVisit(settingsManager.recentTabKeys, it) }
     }
     val currentSurfaces by rememberUpdatedState(activeSurfaces)
     val currentWorkspaces by rememberUpdatedState(workspaces)
@@ -724,7 +744,7 @@ fun CmuxApp(
         completionQueue = completionQueue.drop(1)
     }
     val openCompletion: (SessionCompletionNotice) -> Unit = { notice ->
-        viewModel.navigateToSurface(notice.workspaceId, notice.surfaceId)
+        viewModel.navigateToSurface(notice.workspaceId, notice.surfaceId, chat = true)
         completionQueue = completionQueue.filterNot { it.key == notice.key }
     }
 
@@ -848,7 +868,7 @@ fun CmuxApp(
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                       if (chatActive) {
-                        chatScreen()
+                        chatScreen(false)
                       } else {
                         TerminalStage(
                             surfaces = activeSurfaces,
@@ -934,7 +954,7 @@ fun CmuxApp(
             // Settings cover the chat in this same window and follow the app theme.
             if (!showSettingsDialog) app.cmuxpocket.ui.DarkSystemBars(app.cmuxpocket.chat.ui.ChatColors.bg)
             Box(Modifier.fillMaxSize().background(theme.background)) {
-                chatScreen()
+                chatScreen(true)
                 SessionCompletionBannerHost(
                     notice = activeCompletion,
                     extraCount = (completionQueue.size - 1).coerceAtLeast(0),
@@ -1112,6 +1132,7 @@ fun CmuxApp(
         }
 
         if (showSessionSurfaceDrawer) {
+            var pinnedTabKeys by remember { mutableStateOf(settingsManager.pinnedTabKeys) }
             SessionSurfaceDrawer(
                 workspaces = workspaces,
                 activeWorkspace = activeWorkspace,
@@ -1131,13 +1152,18 @@ fun CmuxApp(
                 onOpenNeedsMeItem = { item ->
                     val hit = item.surfaceId?.let { app.cmuxpocket.needsme.locateNeedsMeSurface(workspaces, it) }
                     if (hit != null) {
-                        viewModel.navigateToSurface(hit.first, hit.second)
-                        viewModel.setChatMode(true)
+                        viewModel.navigateToSurface(hit.first, hit.second, chat = true)
                     } else {
                         Toast.makeText(context, "cmux 裡找不到這個分頁", Toast.LENGTH_SHORT).show()
                     }
                 },
-                onDismissRequest = { showSessionSurfaceDrawer = false }
+                onDismissRequest = { showSessionSurfaceDrawer = false },
+                pinnedKeys = pinnedTabKeys,
+                onTogglePin = { surface ->
+                    pinnedTabKeys = togglePin(pinnedTabKeys, surface.navKey)
+                    settingsManager.pinnedTabKeys = pinnedTabKeys
+                },
+                onOpenTab = { workspaceId, surfaceId -> viewModel.navigateToSurface(workspaceId, surfaceId) },
             )
         }
 

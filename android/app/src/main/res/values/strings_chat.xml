@@ -91,4 +91,10 @@
     <string name="chat_mcp_pending">連線中</string>
     <string name="chat_mcp_reconnect">重新連線</string>
     <string name="chat_mcp_reconnect_failed">全部失敗的重連</string>
+    <string name="chat_quick_switch">快速切換分頁</string>
+    <string name="chat_quick_pending">待處理</string>
+    <string name="chat_quick_recent">最近造訪</string>
+    <string name="chat_quick_all">全部分頁…</string>
+    <string name="chat_swipe_prev">上一個分頁：%1$s</string>
+    <string name="chat_swipe_next">下一個分頁：%1$s</string>
 </resources>
