@@ -1116,11 +1116,15 @@ fun CmuxApp(
         if (showNewClaudeDialog) {
             NewClaudeSessionDialog(
                 workspaceName = activeWorkspace?.name.orEmpty(),
-                candidates = claudeCwdCandidates(workspaces, activeWorkspace?.stableKey, selectedSurfaceId),
+                candidates = claudeCwdCandidates(workspaces, activeWorkspace?.stableKey, selectedSurfaceId, settingsManager.recentClaudeFolders),
                 onDismissRequest = { showNewClaudeDialog = false },
-                onConfirm = { cwd, prompt ->
-                    viewModel.createSurface(activeWorkspace?.stableKey, cwd = cwd, launchClaude = true, prompt = prompt)
-                    showNewClaudeDialog = false
+                onConfirm = { cwd, prompt, onResult ->
+                    viewModel.createSurface(activeWorkspace?.stableKey, cwd = cwd, launchClaude = true, prompt = prompt) { err ->
+                        if (err == null) {
+                            settingsManager.recentClaudeFolders = pushRecentFolder(settingsManager.recentClaudeFolders, cwd)
+                            showNewClaudeDialog = false
+                        } else onResult(err)
+                    }
                 }
             )
         }

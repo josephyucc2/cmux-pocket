@@ -16,7 +16,7 @@ pub use claude_session::{parse_claude_session, ClaudeSession};
 pub use error::CmuxError;
 pub use events::CmuxEventStream;
 pub use lifecycle::{
-    apply_agent_lifecycles, parse_agent_lifecycles, parse_agent_lifecycles_value,
+    apply_agent_lifecycles, apply_current_cwds, parse_agent_lifecycles, parse_agent_lifecycles_value,
     SurfaceAgentLifecycle,
 };
 pub use live::{LiveCmuxBackend, DEFAULT_COMMAND_TIMEOUT};

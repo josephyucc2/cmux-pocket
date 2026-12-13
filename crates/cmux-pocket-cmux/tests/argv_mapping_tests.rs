@@ -91,9 +91,10 @@ fn test_shell_single_quote() {
 #[test]
 fn test_claude_launch_command() {
     assert_eq!(claude_launch_command(None), "claude");
-    assert_eq!(claude_launch_command(Some("  ")), "claude");
-    assert_eq!(claude_launch_command(Some("-v")), "claude -- '-v'");
-    assert_eq!(claude_launch_command(Some("hi 'x'")), r"claude 'hi '\''x'\'''");
+    assert_eq!(
+        claude_launch_command(Some("/c/prompts/ab12.txt")),
+        r#"claude -- "$(command cat '/c/prompts/ab12.txt'; command rm -f '/c/prompts/ab12.txt')""#
+    );
 }
 
 #[test]

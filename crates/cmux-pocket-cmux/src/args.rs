@@ -97,7 +97,9 @@ pub fn select_workspace_args(workspace_key: &str) -> Vec<String> {
 }
 
 /// Constructs arguments for `cmux new-surface --workspace <workspace_key> --type <type> --focus false`,
-/// plus optional `--working-directory <cwd>` and `--command <command>` (shell source run in the new terminal).
+/// plus optional `--working-directory <cwd>` and `--command <command>`. cmux does not eval `--command`:
+/// it types the text plus Enter into the new terminal (`initial_input = command + "\r"`), so it must be
+/// one short line with no control characters.
 pub fn new_surface_args(
     workspace_key: &str,
     surface_type: Option<&str>,
@@ -124,20 +126,23 @@ pub fn new_surface_args(
     args
 }
 
-/// Quotes `s` as one POSIX shell word (cmux evals `--command` in the user's shell).
+/// Quotes `s` as one POSIX shell word.
 pub fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Shell command that starts Claude Code, optionally with a first prompt (blank = none).
-pub fn claude_launch_command(prompt: Option<&str>) -> String {
-    match prompt {
-        Some(p) if !p.trim().is_empty() => {
-            // "--" keeps a prompt starting with "-" from being read as a flag.
-            let sep = if p.starts_with('-') { "-- " } else { "" };
-            format!("claude {sep}{}", shell_single_quote(p))
+/// The line typed into a new terminal to start Claude Code. A first prompt never goes through
+/// the terminal (control characters, Tab completion and the ~1 KiB line limit would mangle it):
+/// the shell reads it from `prompt_file` and deletes the file before claude starts. The caller
+/// generates `prompt_file` and keeps it to printable ASCII without `'`. `command` skips aliases;
+/// `--` keeps a prompt starting with "-" from being read as a flag.
+pub fn claude_launch_command(prompt_file: Option<&str>) -> String {
+    match prompt_file {
+        Some(f) => {
+            let f = shell_single_quote(f);
+            format!("claude -- \"$(command cat {f}; command rm -f {f})\"")
         }
-        _ => "claude".to_string(),
+        None => "claude".to_string(),
     }
 }
 

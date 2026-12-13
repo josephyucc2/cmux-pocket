@@ -2,7 +2,11 @@ package app.cmuxpocket
 
 import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.protocol.WorkspaceInfo
+import app.cmuxpocket.ui.ClaudeStartError
+import app.cmuxpocket.ui.ClaudeStartErrorKind.*
 import app.cmuxpocket.ui.claudeCwdCandidates
+import app.cmuxpocket.ui.classifyClaudeStartError
+import app.cmuxpocket.ui.pushRecentFolder
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -32,6 +36,35 @@ class NewClaudeSessionTest {
     fun missingSelectionFallsBackToListOrder() {
         assertEquals(listOf("/a", "/b", "/c"), claudeCwdCandidates(workspaces, "w1", "nope"))
         assertEquals(listOf("/a", "/b", "/c"), claudeCwdCandidates(workspaces, null, null))
+    }
+
+    @Test
+    fun recentComesFirstAndDedups() {
+        assertEquals(listOf("/c", "/z", "/a", "/b"), claudeCwdCandidates(workspaces, "w1", "s2", listOf("/c/", "/z", "/a")))
+    }
+
+    @Test
+    fun pushRecentMovesToFrontNormalizesAndCaps() {
+        assertEquals(listOf("/b", "/a"), pushRecentFolder(listOf("/a", "/b"), " /b/ "))
+        assertEquals(listOf("/a"), pushRecentFolder(listOf("/a"), "  "))
+        val full = (1..10).map { "/d$it" }
+        val out = pushRecentFolder(full, "/new")
+        assertEquals(10, out.size)
+        assertEquals("/new", out.first())
+        assertEquals("/d9", out.last())
+    }
+
+    @Test
+    fun classifyErrors() {
+        fun rpc(m: String) = """RPC Error: {"code":-32602,"message":"$m"}"""
+        assertEquals(ClaudeStartError(NOT_FOUND, "/Users/x/foo"), classifyClaudeStartError(rpc("Working directory not found: /Users/x/foo")))
+        assertEquals(ClaudeStartError(NOT_ABSOLUTE), classifyClaudeStartError(rpc("Working directory must be an absolute path: foo")))
+        assertEquals(ClaudeStartError(TIMEOUT), classifyClaudeStartError("Gateway request timed out"))
+        assertEquals(ClaudeStartError(NOT_CONNECTED), classifyClaudeStartError("Failed to send RPC request: WebSocket not connected"))
+        assertEquals(ClaudeStartError(NOT_CONNECTED), classifyClaudeStartError("Gateway disconnected"))
+        assertEquals(ClaudeStartError(OTHER, "boom"), classifyClaudeStartError(rpc("boom")))
+        assertEquals(ClaudeStartError(OTHER, "weird text"), classifyClaudeStartError("weird text"))
+        assertEquals(ClaudeStartError(OTHER, "RPC Error: {bad"), classifyClaudeStartError("RPC Error: {bad"))
     }
 
     @Test

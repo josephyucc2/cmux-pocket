@@ -266,4 +266,10 @@
     <string name="dlg_new_claude_prompt_placeholder">What should Claude do?</string>
     <string name="dlg_new_claude_start">Start</string>
     <string name="dlg_new_claude_cancel">Cancel</string>
+    <string name="dlg_new_claude_starting">Starting…</string>
+    <string name="dlg_new_claude_err_not_found">Folder not found: %1$s</string>
+    <string name="dlg_new_claude_err_absolute">Use a full path starting with / or ~</string>
+    <string name="dlg_new_claude_err_timeout">The Mac did not respond, please try again</string>
+    <string name="dlg_new_claude_err_disconnected">Not connected to the Mac yet</string>
+    <string name="dlg_new_claude_err_other">Could not start Claude: %1$s</string>
 </resources>

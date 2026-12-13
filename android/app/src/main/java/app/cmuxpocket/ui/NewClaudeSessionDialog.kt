@@ -14,20 +14,59 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.cmuxpocket.R
 import app.cmuxpocket.protocol.WorkspaceInfo
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
-/** Folders to offer, most relevant first: selected tab, rest of the active workspace, other workspaces. */
+private fun normalizeCwd(raw: String): String? =
+    raw.trim().takeIf { it.isNotEmpty() }?.let { if (it.length > 1) it.trimEnd('/').ifEmpty { "/" } else it }
+
+/** Push [folder] onto the recent list: normalized, newest first, no duplicates, capped. */
+fun pushRecentFolder(recent: List<String>, folder: String, max: Int = 10): List<String> {
+    val f = normalizeCwd(folder) ?: return recent
+    return (listOf(f) + recent.mapNotNull(::normalizeCwd)).distinct().take(max)
+}
+
+enum class ClaudeStartErrorKind { NOT_FOUND, NOT_ABSOLUTE, TIMEOUT, NOT_CONNECTED, OTHER }
+
+/** [detail] = path for NOT_FOUND, gateway message for OTHER, else empty. */
+data class ClaudeStartError(val kind: ClaudeStartErrorKind, val detail: String = "")
+
+/** Pull the gateway "message" out of "RPC Error: {json}" (raw text otherwise) and classify it. */
+fun classifyClaudeStartError(raw: String?): ClaudeStartError {
+    val text = raw.orEmpty().trim()
+    val msg = if (text.startsWith("RPC Error:")) {
+        runCatching {
+            Json.parseToJsonElement(text.removePrefix("RPC Error:").trim())
+                .jsonObject["message"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull() ?: text
+    } else text
+    return when {
+        msg.startsWith("Working directory not found:") ->
+            ClaudeStartError(ClaudeStartErrorKind.NOT_FOUND, msg.removePrefix("Working directory not found:").trim())
+        msg.startsWith("Working directory must be an absolute path") ->
+            ClaudeStartError(ClaudeStartErrorKind.NOT_ABSOLUTE)
+        msg.contains("timed out", ignoreCase = true) -> ClaudeStartError(ClaudeStartErrorKind.TIMEOUT)
+        msg.contains("not connected", ignoreCase = true) || msg.contains("disconnected", ignoreCase = true) ->
+            ClaudeStartError(ClaudeStartErrorKind.NOT_CONNECTED)
+        else -> ClaudeStartError(ClaudeStartErrorKind.OTHER, msg)
+    }
+}
+
+/** Folders to offer: recent, then selected tab, rest of the active workspace, other workspaces. */
 fun claudeCwdCandidates(
     workspaces: List<WorkspaceInfo>,
     activeWorkspaceKey: String?,
-    selectedSurfaceId: String?
+    selectedSurfaceId: String?,
+    recent: List<String> = emptyList()
 ): List<String> {
     val all = workspaces.flatMap { it.surfaces }
     val selected = all.filter { it.id == selectedSurfaceId }
     val active = workspaces.filter { it.stableKey == activeWorkspaceKey }.flatMap { it.surfaces }
     val rest = workspaces.filter { it.stableKey != activeWorkspaceKey }.flatMap { it.surfaces }
-    return (selected + active + rest)
-        .mapNotNull { it.cwd?.trim()?.takeIf { c -> c.isNotEmpty() } }
-        .map { if (it.length > 1) it.trimEnd('/').ifEmpty { "/" } else it }
+    return (recent + (selected + active + rest).mapNotNull { it.cwd })
+        .mapNotNull(::normalizeCwd)
         .distinct()
 }
 
@@ -36,11 +75,14 @@ fun NewClaudeSessionDialog(
     workspaceName: String,
     candidates: List<String>,
     onDismissRequest: () -> Unit,
-    onConfirm: (cwd: String, prompt: String?) -> Unit
+    /** Start the session; [onResult] gets null on success or the raw error message. */
+    onConfirm: (cwd: String, prompt: String?, onResult: (error: String?) -> Unit) -> Unit
 ) {
     val theme = CmuxTheme.colors
     var cwd by remember { mutableStateOf(candidates.firstOrNull().orEmpty()) }
     var prompt by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<ClaudeStartError?>(null) }
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = theme.onContainer,
         unfocusedTextColor = theme.onContainer,
@@ -66,7 +108,7 @@ fun NewClaudeSessionDialog(
                 )
                 OutlinedTextField(
                     value = cwd,
-                    onValueChange = { cwd = it },
+                    onValueChange = { cwd = it; error = null },
                     label = { Text(stringResource(R.string.dlg_new_claude_folder_label)) },
                     placeholder = { Text(stringResource(R.string.dlg_new_claude_folder_placeholder)) },
                     singleLine = true,
@@ -87,13 +129,13 @@ fun NewClaudeSessionDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = if (path == cwd.trim()) theme.primary else theme.onContainer,
-                            modifier = Modifier.fillMaxWidth().clickable { cwd = path }.padding(vertical = 6.dp)
+                            modifier = Modifier.fillMaxWidth().clickable { cwd = path; error = null }.padding(vertical = 6.dp)
                         )
                     }
                 }
                 OutlinedTextField(
                     value = prompt,
-                    onValueChange = { prompt = it },
+                    onValueChange = { prompt = it; error = null },
                     label = { Text(stringResource(R.string.dlg_new_claude_prompt_label)) },
                     placeholder = { Text(stringResource(R.string.dlg_new_claude_prompt_placeholder)) },
                     minLines = 3,
@@ -101,18 +143,48 @@ fun NewClaudeSessionDialog(
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
+                error?.let { e ->
+                    Text(
+                        text = when (e.kind) {
+                            ClaudeStartErrorKind.NOT_FOUND -> stringResource(R.string.dlg_new_claude_err_not_found, e.detail)
+                            ClaudeStartErrorKind.NOT_ABSOLUTE -> stringResource(R.string.dlg_new_claude_err_absolute)
+                            ClaudeStartErrorKind.TIMEOUT -> stringResource(R.string.dlg_new_claude_err_timeout)
+                            ClaudeStartErrorKind.NOT_CONNECTED -> stringResource(R.string.dlg_new_claude_err_disconnected)
+                            ClaudeStartErrorKind.OTHER -> stringResource(R.string.dlg_new_claude_err_other, e.detail)
+                        },
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(cwd.trim(), prompt.trim().ifEmpty { null }) },
-                enabled = cwd.trim().isNotEmpty(),
+                onClick = {
+                    busy = true
+                    error = null
+                    onConfirm(cwd.trim(), prompt.trim().ifEmpty { null }) { err ->
+                        busy = false
+                        if (err != null) error = classifyClaudeStartError(err)
+                    }
+                },
+                enabled = cwd.trim().isNotEmpty() && !busy,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = theme.primary,
                     contentColor = theme.onPrimary
                 )
             ) {
-                Text(stringResource(R.string.dlg_new_claude_start))
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = theme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.dlg_new_claude_starting))
+                } else {
+                    Text(stringResource(R.string.dlg_new_claude_start))
+                }
             }
         },
         dismissButton = {

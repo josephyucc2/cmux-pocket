@@ -187,7 +187,8 @@ pub trait CmuxBackend: Send + Sync {
     }
 
     /// Creates a new surface/tab inside a workspace. `cwd` is the starting directory;
-    /// `command` is shell source the terminal runs on start (callers must quote user text).
+    /// `command` is typed into the terminal followed by Enter (not eval'd), so callers keep it to one
+    /// short line without control characters and never put user text in it.
     async fn create_surface(
         &self,
         workspace_key: &str,

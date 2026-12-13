@@ -1070,19 +1070,25 @@ class TerminalViewModel : ViewModel() {
         title: String? = null,
         cwd: String? = null,
         launchClaude: Boolean = false,
-        prompt: String? = null
+        prompt: String? = null,
+        /** Called once on the main thread: null on success, the exception message on failure. */
+        onResult: ((error: String?) -> Unit)? = null
     ) {
-        val targetKey = workspaceKey ?: return
+        val targetKey = workspaceKey ?: run { onResult?.invoke("No workspace selected"); return }
         val gen = connectionGeneration
         val mutationId = java.util.UUID.randomUUID().toString()
         mutationTracker.registerTicket(mutationId, gen, "surface_created")
         viewModelScope.launch {
+            var created = false
             try {
                 _statusMessage.value = if (launchClaude) "Starting Claude..." else "Creating terminal tab..."
                 val resp = wsClient.createSurface(
                     targetKey, title, mutationId, cwd, if (launchClaude) "claude" else null, prompt
                 )
                 mutationTracker.onRpcSuccess(mutationId, gen)
+                // The tab exists now; a later refresh/focus error must not invite a retry (a second tab).
+                created = true
+                onResult?.invoke(null)
                 val newSurf = resp.surface
                 val newSurfaceId = newSurf?.id
                 val newWorkspaceKey = newSurf?.workspaceKey?.ifEmpty { targetKey } ?: targetKey
@@ -1109,6 +1115,7 @@ class TerminalViewModel : ViewModel() {
                 mutationTracker.onRpcFailure(mutationId, gen)
                 Log.e(tag, "Failed to create surface", e)
                 _statusMessage.value = if (launchClaude) "Failed to start Claude: ${e.message}" else "Failed to create terminal tab: ${e.message}"
+                if (!created) onResult?.invoke(e.message ?: e.toString())
             }
         }
     }

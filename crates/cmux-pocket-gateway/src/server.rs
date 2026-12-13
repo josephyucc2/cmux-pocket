@@ -631,6 +631,10 @@ impl CmuxGateway {
         });
         let stats_handle = tokio::spawn(self.stats.clone().run_rollover());
         let thumb_handle = tokio::spawn(crate::chat::files::run_thumb_pruner());
+        let prompts = crate::dispatch::surface::prompt_dir(&self.uploads_root);
+        tokio::task::spawn_blocking(move || {
+            crate::dispatch::surface::sweep_prompt_files(&prompts, Duration::from_secs(3600))
+        });
 
         let mut guard = self.tasks.lock();
         guard.push(stats_handle);
