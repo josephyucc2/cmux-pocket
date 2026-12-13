@@ -96,9 +96,17 @@ pub fn select_workspace_args(workspace_key: &str) -> Vec<String> {
     ]
 }
 
-/// Constructs arguments for `cmux new-surface --workspace <workspace_key> --type <type> --focus false`.
-pub fn new_surface_args(workspace_key: &str, surface_type: Option<&str>) -> Vec<String> {
-    vec![
+/// Constructs arguments for `cmux new-surface --workspace <workspace_key> --type <type> --focus false`,
+/// plus optional `--working-directory <cwd>` and `--command <command>`. cmux does not eval `--command`:
+/// it types the text plus Enter into the new terminal (`initial_input = command + "\r"`), so it must be
+/// one short line with no control characters.
+pub fn new_surface_args(
+    workspace_key: &str,
+    surface_type: Option<&str>,
+    cwd: Option<&str>,
+    command: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
         "new-surface".to_string(),
         "--workspace".to_string(),
         workspace_key.to_string(),
@@ -106,7 +114,36 @@ pub fn new_surface_args(workspace_key: &str, surface_type: Option<&str>) -> Vec<
         surface_type.unwrap_or("terminal").to_string(),
         "--focus".to_string(),
         "false".to_string(),
-    ]
+    ];
+    if let Some(cwd) = cwd {
+        args.push("--working-directory".to_string());
+        args.push(cwd.to_string());
+    }
+    if let Some(command) = command {
+        args.push("--command".to_string());
+        args.push(command.to_string());
+    }
+    args
+}
+
+/// Quotes `s` as one POSIX shell word.
+pub fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The line typed into a new terminal to start Claude Code. A first prompt never goes through
+/// the terminal (control characters, Tab completion and the ~1 KiB line limit would mangle it):
+/// the shell reads it from `prompt_file` and deletes the file before claude starts. The caller
+/// generates `prompt_file` and keeps it to printable ASCII without `'`. `command` skips aliases;
+/// `--` keeps a prompt starting with "-" from being read as a flag.
+pub fn claude_launch_command(prompt_file: Option<&str>) -> String {
+    match prompt_file {
+        Some(f) => {
+            let f = shell_single_quote(f);
+            format!("claude -- \"$(command cat {f}; command rm -f {f})\"")
+        }
+        None => "claude".to_string(),
+    }
 }
 
 /// Constructs arguments for `cmux close-surface --surface <surface_id> [--workspace <workspace_key>]`.

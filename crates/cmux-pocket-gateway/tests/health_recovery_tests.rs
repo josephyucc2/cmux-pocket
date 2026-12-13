@@ -67,9 +67,11 @@ impl CmuxBackend for ToggleHealthBackend {
         key: &str,
         title: Option<&str>,
         surf_type: Option<&str>,
+        cwd: Option<&str>,
+        command: Option<&str>,
     ) -> Result<SurfaceInfo, CmuxError> {
         if self.healthy.load(Ordering::SeqCst) {
-            self.inner.create_surface(key, title, surf_type).await
+            self.inner.create_surface(key, title, surf_type, cwd, command).await
         } else {
             Err(CmuxError::unavailable("cmux daemon down"))
         }

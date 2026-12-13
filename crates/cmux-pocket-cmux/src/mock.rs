@@ -630,6 +630,8 @@ impl CmuxBackend for MockCmuxBackend {
         workspace_key: &str,
         title: Option<&str>,
         surface_type: Option<&str>,
+        cwd: Option<&str>,
+        _command: Option<&str>,
     ) -> Result<SurfaceInfo, CmuxError> {
         let surf_id = self.next_id("surf");
         let surface_type_str = surface_type.unwrap_or("terminal").to_string();
@@ -667,7 +669,7 @@ impl CmuxBackend for MockCmuxBackend {
             agent_state: None,
             attention: false,
             dead: false,
-            cwd: None,
+            cwd: cwd.map(ToString::to_string),
             extra: serde_json::Map::new(),
         };
 

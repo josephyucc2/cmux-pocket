@@ -29,7 +29,10 @@ use crate::backend::{CmuxBackend, CmuxCapabilities, TerminalInputKind};
 use crate::claude_session::{parse_claude_session, ClaudeSession};
 use crate::error::CmuxError;
 use crate::events::CmuxEventStream;
-use crate::lifecycle::{apply_agent_lifecycles, parse_agent_lifecycles, SurfaceAgentLifecycle};
+use crate::lifecycle::{
+    apply_agent_lifecycles, apply_current_cwds, parse_agent_lifecycles, parse_agent_lifecycles_value,
+    SurfaceAgentLifecycle,
+};
 use crate::tree_parser::{extract_surface_id, parse_workspace_tree};
 
 /// Default timeout for short cmux CLI commands (e.g. ping, tree, send).
@@ -341,7 +344,15 @@ impl CmuxBackend for LiveCmuxBackend {
         };
         let mut workspaces = parse_workspace_tree(&raw)?;
 
-        match self.list_agent_lifecycles().await {
+        // One `cmux current` call feeds both the agent lifecycles and each tab's cwd.
+        let current = self.run_cmux(&current_args()).await.and_then(|raw| {
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| CmuxError::parse_error(format!("invalid JSON in current output: {e}")))
+        });
+        match current.and_then(|val| {
+            apply_current_cwds(&mut workspaces, &val);
+            parse_agent_lifecycles_value(&val)
+        }) {
             Ok(states) => apply_agent_lifecycles(&mut workspaces, &states),
             Err(e) => debug!("agent lifecycle snapshot unavailable: {e}"),
         }
@@ -408,9 +419,11 @@ impl CmuxBackend for LiveCmuxBackend {
         workspace_key: &str,
         title: Option<&str>,
         surface_type: Option<&str>,
+        cwd: Option<&str>,
+        command: Option<&str>,
     ) -> Result<SurfaceInfo, CmuxError> {
         let raw = self
-            .run_cmux(&new_surface_args(workspace_key, surface_type))
+            .run_cmux(&new_surface_args(workspace_key, surface_type, cwd, command))
             .await?;
 
         let created_id = extract_surface_id(&raw).ok_or_else(|| {
@@ -441,7 +454,7 @@ impl CmuxBackend for LiveCmuxBackend {
             agent_state: None,
             attention: false,
             dead: false,
-            cwd: None,
+            cwd: cwd.map(ToString::to_string),
             extra: serde_json::Map::new(),
         })
     }

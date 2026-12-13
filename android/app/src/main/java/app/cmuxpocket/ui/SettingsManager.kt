@@ -88,6 +88,13 @@ class SettingsManager(context: Context) {
         get() = prefs.getBoolean(KEY_VIBRATE_ON_SESSION_COMPLETE, true)
         set(value) = prefs.edit().putBoolean(KEY_VIBRATE_ON_SESSION_COMPLETE, value).apply()
 
+    /** Folders Claude was successfully started in, newest first (JSON array). */
+    var recentClaudeFolders: List<String>
+        get() = runCatching {
+            json.decodeFromString<List<String>>(prefs.getString(KEY_RECENT_CLAUDE_FOLDERS, null) ?: "[]")
+        }.getOrDefault(emptyList())
+        set(value) = prefs.edit().putString(KEY_RECENT_CLAUDE_FOLDERS, json.encodeToString(value)).apply()
+
     fun isNotifEnabled(kind: app.cmuxpocket.NotifKind): Boolean = prefs.getBoolean(kind.prefKey, kind.defaultOn)
 
     fun setNotifEnabled(kind: app.cmuxpocket.NotifKind, enabled: Boolean) =
@@ -304,6 +311,7 @@ class SettingsManager(context: Context) {
         private const val KEY_PROFILES = "connection_profiles"
         private const val KEY_ACTIVE_PROFILE = "active_profile_id"
         private const val KEY_DIAGNOSTICS_ENABLED = "diagnostics_enabled"
+        private const val KEY_RECENT_CLAUDE_FOLDERS = "recent_claude_folders"
         private const val KEY_VIBRATE_ON_SESSION_COMPLETE = "vibrate_on_session_complete"
         private const val KEY_NOTIF_WHILE_FOREGROUND = "notif_while_foreground"
         private const val KEY_APP_LANGUAGE = "app_language"

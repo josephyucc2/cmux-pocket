@@ -56,6 +56,7 @@ fun SessionSurfaceDrawer(
     onSelectSurface: (String) -> Unit,
     onCloseSurface: (String) -> Unit,
     onNewSurfaceClick: () -> Unit,
+    onNewClaudeClick: (() -> Unit)? = null,
     onSelectWorkspace: (String) -> Unit,
     onNewWorkspaceClick: () -> Unit,
     onRenameSurface: ((SurfaceInfo) -> Unit)? = null,
@@ -206,56 +207,45 @@ fun SessionSurfaceDrawer(
                         )
 
                         // 2-column grid layout for surfaces
-                        val surfacePairs = surfaces.chunked(2)
+                        // Surfaces plus the "new" cards share one grid; a lone last cell takes half a row.
+                        val cellCount = surfaces.size + 1 + if (onNewClaudeClick != null) 1 else 0
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (pair in surfacePairs) {
+                            for (pair in (0 until cellCount).chunked(2)) {
                                 Row(
                                     // Both cards take the taller card's height (titles wrap to 2 lines).
                                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    for (surface in pair) {
-                                        SurfaceCard(
-                                            surface = surface,
-                                            isSelected = surface.id == selectedSurfaceId,
-                                            onClick = {
-                                                onSelectSurface(surface.id)
-                                                onDismissRequest()
-                                            },
-                                            onClose = { onCloseSurface(surface.id) },
-                                            onRename = onRenameSurface?.let { cb -> { cb(surface) } },
-                                            pinned = surface.navKey in pinnedKeys,
-                                            onTogglePin = onTogglePin?.let { cb -> { cb(surface) } },
-                                            modifier = Modifier.weight(1f).fillMaxHeight()
-                                        )
+                                    for (i in pair) {
+                                        val cellModifier = Modifier.weight(1f).fillMaxHeight()
+                                        if (i < surfaces.size) {
+                                            val surface = surfaces[i]
+                                            SurfaceCard(
+                                                surface = surface,
+                                                isSelected = surface.id == selectedSurfaceId,
+                                                onClick = {
+                                                    onSelectSurface(surface.id)
+                                                    onDismissRequest()
+                                                },
+                                                onClose = { onCloseSurface(surface.id) },
+                                                onRename = onRenameSurface?.let { cb -> { cb(surface) } },
+                                                pinned = surface.navKey in pinnedKeys,
+                                                onTogglePin = onTogglePin?.let { cb -> { cb(surface) } },
+                                                modifier = cellModifier
+                                            )
+                                        } else {
+                                            val claude = i > surfaces.size
+                                            NewSurfaceCard(
+                                                label = stringResource(if (claude) R.string.drawer_new_claude else R.string.drawer_new_surface),
+                                                onClick = {
+                                                    onDismissRequest()
+                                                    if (claude) onNewClaudeClick?.invoke() else onNewSurfaceClick()
+                                                },
+                                                modifier = cellModifier
+                                            )
+                                        }
                                     }
-                                    if (pair.size == 1) {
-                                        // Place the new surface button next to the odd item
-                                        NewSurfaceCard(
-                                            onClick = {
-                                                onDismissRequest()
-                                                onNewSurfaceClick()
-                                            },
-                                            modifier = Modifier.weight(1f).fillMaxHeight()
-                                        )
-                                    }
-                                }
-                            }
-
-                            // If even count, add new surface button as its own row
-                            if (surfaces.size % 2 == 0) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    NewSurfaceCard(
-                                        onClick = {
-                                            onDismissRequest()
-                                            onNewSurfaceClick()
-                                        },
-                                        modifier = Modifier.weight(0.5f)
-                                    )
-                                    Spacer(modifier = Modifier.weight(0.5f))
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
@@ -555,6 +545,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 
 @Composable
 private fun NewSurfaceCard(
+    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -579,7 +570,7 @@ private fun NewSurfaceCard(
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = stringResource(R.string.drawer_new_surface),
+                text = label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = C.ink2

@@ -136,6 +136,8 @@ class TerminalViewModel : ViewModel() {
 
     private val _gatewayCapabilities = MutableStateFlow<Set<String>>(emptySet())
     val gatewayCapabilities: StateFlow<Set<String>> = _gatewayCapabilities.asStateFlow()
+    val surfaceLaunchSupported: StateFlow<Boolean> = _gatewayCapabilities.map { "surface.launch.v1" in it }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     private val _needsMe = MutableStateFlow<app.cmuxpocket.needsme.NeedsMeState?>(null)
     val needsMe: StateFlow<app.cmuxpocket.needsme.NeedsMeState?> = _needsMe.asStateFlow()
 
@@ -1075,21 +1077,37 @@ class TerminalViewModel : ViewModel() {
         }
     }
 
-    fun createSurface(workspaceKey: String? = _selectedWorkspaceKey.value, title: String? = null) {
-        val targetKey = workspaceKey ?: return
+    fun createSurface(
+        workspaceKey: String? = _selectedWorkspaceKey.value,
+        title: String? = null,
+        cwd: String? = null,
+        launchClaude: Boolean = false,
+        prompt: String? = null,
+        /** Called once on the main thread: null on success, the exception message on failure. */
+        onResult: ((error: String?) -> Unit)? = null
+    ) {
+        val targetKey = workspaceKey ?: run { onResult?.invoke("No workspace selected"); return }
         val gen = connectionGeneration
         val mutationId = java.util.UUID.randomUUID().toString()
         mutationTracker.registerTicket(mutationId, gen, "surface_created")
         viewModelScope.launch {
+            var created = false
             try {
-                _statusMessage.value = "Creating terminal tab..."
-                val resp = wsClient.createSurface(targetKey, title, mutationId)
+                _statusMessage.value = if (launchClaude) "Starting Claude..." else "Creating terminal tab..."
+                val resp = wsClient.createSurface(
+                    targetKey, title, mutationId, cwd, if (launchClaude) "claude" else null, prompt
+                )
                 mutationTracker.onRpcSuccess(mutationId, gen)
+                // The tab exists now; a later refresh/focus error must not invite a retry (a second tab).
+                created = true
+                onResult?.invoke(null)
                 val newSurf = resp.surface
                 val newSurfaceId = newSurf?.id
                 val newWorkspaceKey = newSurf?.workspaceKey?.ifEmpty { targetKey } ?: targetKey
 
                 if (newSurfaceId != null) {
+                    // Before selecting: the init collector would otherwise seed chat mode = false.
+                    if (launchClaude) chatModes.update { it + (newSurfaceId to true) }
                     _selectedWorkspaceKey.value = newWorkspaceKey
                     _selectedSurfaceId.value = newSurfaceId
                 }
@@ -1104,11 +1122,12 @@ class TerminalViewModel : ViewModel() {
                         Log.w(tag, "focusSurface error", e)
                     }
                 }
-                _statusMessage.value = "Terminal tab created"
+                _statusMessage.value = if (launchClaude) "Claude tab created" else "Terminal tab created"
             } catch (e: Exception) {
                 mutationTracker.onRpcFailure(mutationId, gen)
                 Log.e(tag, "Failed to create surface", e)
-                _statusMessage.value = "Failed to create terminal tab: ${e.message}"
+                _statusMessage.value = if (launchClaude) "Failed to start Claude: ${e.message}" else "Failed to create terminal tab: ${e.message}"
+                if (!created) onResult?.invoke(e.message ?: e.toString())
             }
         }
     }

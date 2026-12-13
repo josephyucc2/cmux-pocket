@@ -1,5 +1,10 @@
-use cmux_pocket_protocol::rpc::CODE_BACKEND_UNAVAILABLE;
+use cmux_pocket_cmux::claude_launch_command;
+use cmux_pocket_protocol::rpc::{CODE_BACKEND_UNAVAILABLE, CODE_INTERNAL_ERROR, CODE_INVALID_PARAMS};
 use serde_json::{json, Map, Value};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tracing::warn;
 
 use crate::dispatch::DispatchContext;
@@ -20,6 +25,87 @@ pub(crate) async fn dispatch(
     }
 }
 
+/// An optional string param: absent or null is None, any other non-string type is an error.
+fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.contains('\0') => Err(format!("{key} must not contain NUL")),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+/// Validates the optional `cwd` / `launch` / `prompt` params into
+/// (cwd, launch claude, first prompt for claude).
+fn surface_start(
+    params: &Value,
+    home: Option<&str>,
+) -> Result<(Option<String>, bool, Option<String>), String> {
+    let (cwd, launch, prompt) = (opt_str(params, "cwd")?, opt_str(params, "launch")?, opt_str(params, "prompt")?);
+
+    let cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(raw) => {
+            let expanded = match (raw, home) {
+                ("~", Some(h)) => h.to_string(),
+                (r, Some(h)) if r.starts_with("~/") => format!("{h}{}", &r[1..]),
+                _ => raw.to_string(),
+            };
+            if !expanded.starts_with('/') {
+                return Err(format!("Working directory must be an absolute path: {raw}"));
+            }
+            if !std::path::Path::new(&expanded).is_dir() {
+                return Err(format!("Working directory not found: {expanded}"));
+            }
+            Some(expanded)
+        }
+    };
+
+    let claude = match launch {
+        None => false,
+        Some("claude") => true,
+        Some(other) => return Err(format!("Unsupported launch: {other}")),
+    };
+    let prompt = prompt.filter(|p| claude && !p.trim().is_empty()).map(String::from);
+    Ok((cwd, claude, prompt))
+}
+
+/// First prompts wait here for the new terminal's shell, next to uploads in the gateway's cache dir.
+pub(crate) fn prompt_dir(uploads_root: &Path) -> PathBuf {
+    uploads_root.with_file_name("prompts")
+}
+
+/// Deletes prompt files older than `max_age` (a shell that never ran its command leaves one).
+pub(crate) fn sweep_prompt_files(dir: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let age = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+        if age.and_then(|t| t.elapsed().ok()).is_some_and(|a| a > max_age) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Writes `prompt` to a new 0600 file in the 0700 `dir` and returns its path, which is safe to
+/// type into a terminal inside single quotes (printable ASCII, no `'`).
+fn write_prompt_file(dir: &Path, prompt: &str) -> std::io::Result<PathBuf> {
+    cmux_pocket_macos::create_dir_user_only(dir).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4().simple()));
+    let typed = path.to_str().unwrap_or("'");
+    if typed.chars().any(|c| !(c.is_ascii_graphic() || c == ' ') || c == '\'') {
+        return Err(std::io::Error::other(format!("prompt dir cannot be typed safely: {typed:?}")));
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    // `claude -- mcp` still runs the mcp subcommand, and `$(...)` eats every trailing newline, so the
+    // prompt is trimmed first and then gets exactly one trailing space: enough to never name one.
+    let body = format!("{} ", prompt.trim_end());
+    if let Err(e) = file.write_all(body.as_bytes()) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
 pub(crate) async fn handle_create(
     ctx: &DispatchContext<'_>,
     id_val: &Value,
@@ -37,9 +123,57 @@ pub(crate) async fn handle_create(
         .and_then(|v| v.as_str())
         .unwrap_or("terminal");
 
+    let home = std::env::var("HOME").ok();
+    let (cwd, claude, prompt) = match surface_start(params, home.as_deref()) {
+        Ok(v) => v,
+        Err(message) => {
+            let err_res = json!({
+                "id": id_val,
+                "error": { "code": CODE_INVALID_PARAMS, "message": message }
+            });
+            ctx.session.send_json(err_res).await?;
+            return Ok(());
+        }
+    };
+
+    let mut prompt_file = None;
+    let command = match prompt {
+        _ if !claude => None,
+        None => Some(claude_launch_command(None)),
+        Some(prompt) => {
+            let dir = prompt_dir(ctx.uploads_root);
+            sweep_prompt_files(&dir, Duration::from_secs(3600));
+            match write_prompt_file(&dir, &prompt) {
+                Ok(path) => {
+                    let command = claude_launch_command(path.to_str());
+                    prompt_file = Some(path);
+                    Some(command)
+                }
+                Err(e) => {
+                    warn!("could not save the first prompt: {e}");
+                    let err_res = json!({
+                        "id": id_val,
+                        "error": {
+                            "code": CODE_INTERNAL_ERROR,
+                            "message": format!("Could not save the first message: {e}"),
+                        }
+                    });
+                    ctx.session.send_json(err_res).await?;
+                    return Ok(());
+                }
+            }
+        }
+    };
+
     match ctx
         .backend
-        .create_surface(ws_key, title, Some(surf_type))
+        .create_surface(
+            ws_key,
+            title,
+            Some(surf_type),
+            cwd.as_deref(),
+            command.as_deref(),
+        )
         .await
     {
         Ok(new_surf) => {
@@ -73,6 +207,9 @@ pub(crate) async fn handle_create(
                 .await;
         }
         Err(e) => {
+            if let Some(path) = &prompt_file {
+                let _ = std::fs::remove_file(path);
+            }
             warn!("create_surface failed: {}", e);
             ctx.health.mark_unhealthy(e.to_string());
             let err_res = json!({
@@ -248,4 +385,137 @@ pub(crate) async fn handle_focus(
         ctx.callbacks.request_priority_refresh(surf_id.to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tmp() -> String {
+        std::env::temp_dir().to_string_lossy().trim_end_matches('/').to_string()
+    }
+
+    #[test]
+    fn no_new_params() {
+        assert_eq!(surface_start(&json!({"title": "x"}), None), Ok((None, false, None)));
+        let nulls = json!({"cwd": null, "launch": null, "prompt": null});
+        assert_eq!(surface_start(&nulls, None), Ok((None, false, None)));
+    }
+
+    #[test]
+    fn claude_prompt_passes_verbatim() {
+        let raw = "it's\n$HOME `id` 你好";
+        let p = json!({"launch": "claude", "prompt": raw});
+        assert_eq!(surface_start(&p, None), Ok((None, true, Some(raw.to_string()))));
+        let p = json!({"launch": "claude", "prompt": "  "});
+        assert_eq!(surface_start(&p, None), Ok((None, true, None)));
+        // A prompt without launch starts nothing.
+        assert_eq!(surface_start(&json!({"prompt": "hi"}), None), Ok((None, false, None)));
+    }
+
+    #[test]
+    fn wrong_types_are_rejected_not_ignored() {
+        for p in [
+            json!({"cwd": 123}),
+            json!({"launch": true}),
+            json!({"launch": "claude", "prompt": 5}),
+            json!({"cwd": ["/tmp"]}),
+            json!({"launch": {"x": 1}}),
+        ] {
+            let err = surface_start(&p, None).unwrap_err();
+            assert!(err.ends_with("must be a string"), "{p}: {err}");
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cmux_pocket_prompt_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn hostile_prompts_never_reach_the_typed_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("hostile");
+        let long_cjk = "測".repeat(3000);
+        for prompt in ["a\u{3}b\u{15}'; touch /tmp/x #", "def f():\n\treturn 1\t# tab", long_cjk.as_str()] {
+            let path = write_prompt_file(&dir, prompt).unwrap();
+            let command = claude_launch_command(path.to_str());
+            assert!(command.chars().all(|c| c.is_ascii_graphic() || c == ' '), "{command:?}");
+            // Fixed shape: only the generated path varies, never the prompt.
+            let template = claude_launch_command(Some("")).len();
+            assert_eq!(command.len(), template + 2 * path.as_os_str().len());
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(saved, format!("{} ", prompt.trim_end()), "{prompt:?}");
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trailing_whitespace_never_names_a_subcommand() {
+        let dir = scratch("word");
+        // `$(command cat f)` drops every trailing newline, so "mcp\n" would reach claude as the
+        // `mcp` subcommand. Exactly one trailing space is what makes it one argument.
+        for (prompt, want) in [
+            ("mcp", "mcp "),
+            ("mcp\n", "mcp "),
+            ("mcp \n\n\t ", "mcp "),
+            ("fix the login bug\n", "fix the login bug "),
+        ] {
+            let path = write_prompt_file(&dir, prompt).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "{prompt:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sweep_removes_only_old_prompt_files() {
+        let dir = scratch("sweep");
+        let old = write_prompt_file(&dir, "old one").unwrap();
+        let fresh = write_prompt_file(&dir, "fresh one").unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(two_hours_ago).unwrap();
+        sweep_prompt_files(&dir, Duration::from_secs(3600));
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        sweep_prompt_files(&dir, Duration::from_secs(3600)); // missing dir is fine
+    }
+
+    #[test]
+    fn prompt_dir_sits_next_to_uploads() {
+        assert_eq!(prompt_dir(Path::new("/c/cmux-pocket/uploads")), Path::new("/c/cmux-pocket/prompts"));
+    }
+
+    #[test]
+    fn tilde_expands_and_dirs_checked() {
+        let home = tmp();
+        let sub = format!("{home}/cmux_pocket_surface_test_sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let ok = surface_start(&json!({"cwd": " ~ "}), Some(&home)).unwrap();
+        assert_eq!(ok.0.as_deref(), Some(home.as_str()));
+        let ok = surface_start(&json!({"cwd": "~/cmux_pocket_surface_test_sub"}), Some(&home));
+        assert_eq!(ok.unwrap().0.as_deref(), Some(sub.as_str()));
+        std::fs::remove_dir(&sub).unwrap();
+        assert!(surface_start(&json!({"cwd": "~/cmux_pocket_surface_test_sub"}), Some(&home))
+            .unwrap_err()
+            .starts_with("Working directory not found"));
+        assert_eq!(surface_start(&json!({"cwd": ""}), None), Ok((None, false, None)));
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(surface_start(&json!({"cwd": "relative/x"}), None)
+            .unwrap_err()
+            .starts_with("Working directory must be an absolute path"));
+        assert!(surface_start(&json!({"cwd": "/no/such/dir/xyz"}), None).is_err());
+        assert!(surface_start(&json!({"launch": "bash"}), None)
+            .unwrap_err()
+            .starts_with("Unsupported launch"));
+        assert!(surface_start(&json!({"cwd": "/tmp\u{0}"}), None).is_err());
+        assert!(surface_start(&json!({"launch": "claude", "prompt": "a\u{0}b"}), None).is_err());
+    }
 }

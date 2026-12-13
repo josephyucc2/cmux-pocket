@@ -497,16 +497,24 @@ class CmuxWebSocketClient(
     suspend fun createSurface(
         workspaceKey: String,
         title: String? = null,
-        mutationId: String = UUID.randomUUID().toString()
+        mutationId: String = UUID.randomUUID().toString(),
+        cwd: String? = null,
+        launch: String? = null,
+        prompt: String? = null
     ): SurfaceCreateResponse {
         val params = buildJsonObject {
             put("workspace_key", workspaceKey)
             put("workspace_id", workspaceKey)
             put("type", "terminal")
             if (title != null) put("title", title)
+            if (cwd != null) put("cwd", cwd)
+            if (launch != null) put("launch", launch)
+            if (prompt != null) put("prompt", prompt)
             put("mutation_id", mutationId)
         }
-        val result = callRpc("mobile.surface.create", params)
+        // The Gateway creates the tab, then refreshes the cmux tree before it replies: up to ~9 s.
+        // The default 5 s would report success as a timeout and invite a retry that opens a second tab.
+        val result = callRpc("mobile.surface.create", params, timeoutMillis = 15_000)
         return json.decodeFromJsonElement(SurfaceCreateResponse.serializer(), result)
     }
 

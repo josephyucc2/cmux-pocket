@@ -148,6 +148,26 @@ pub fn apply_agent_lifecycles(
     }
 }
 
+/// Fills `surface.cwd` from the same `cmux current` payload: `cmux tree` reports no cwd, while
+/// every local terminal item in `current` carries the shell's directory. Keyed by durable UUID.
+pub fn apply_current_cwds(workspaces: &mut [WorkspaceInfo], current: &Value) {
+    let items = current.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let by_uuid: HashMap<&str, &str> = items
+        .iter()
+        .filter_map(|item| {
+            let uuid = item.get("resource_ref")?.as_str()?.strip_prefix(LOCAL_TERMINAL_PREFIX)?;
+            let cwd = item.get("cwd")?.as_str().filter(|c| !c.is_empty())?;
+            Some((uuid, cwd))
+        })
+        .collect();
+    for surface in workspaces.iter_mut().flat_map(|w| w.surfaces.iter_mut()) {
+        if surface.cwd.is_none() {
+            let cwd = surface.surface_uuid.as_deref().and_then(|u| by_uuid.get(u));
+            surface.cwd = cwd.map(|c| c.to_string());
+        }
+    }
+}
+
 fn apply_surface_lifecycle(
     surface: &mut SurfaceInfo,
     by_uuid: &HashMap<&str, &SurfaceAgentLifecycle>,
@@ -273,6 +293,35 @@ mod tests {
         .unwrap();
 
         assert!(states.is_empty());
+    }
+
+    #[test]
+    fn cwd_comes_from_current_items_by_uuid() {
+        let surf = |id: &str, uuid: Option<&str>, cwd: Option<&str>| {
+            let mut s = SurfaceInfo::new(id);
+            s.surface_uuid = uuid.map(String::from);
+            s.cwd = cwd.map(String::from);
+            s
+        };
+        let mut workspace = WorkspaceInfo::new("ws", "ws");
+        workspace.surfaces = vec![
+            surf("surface:1", Some("S1"), None),
+            surf("surface:2", Some("S2"), Some("/kept")),
+            surf("surface:3", None, None),
+            surf("surface:4", Some("S4"), None),
+        ];
+        let mut workspaces = vec![workspace];
+        // Shape of real `cmux current --json` items (cmux 85fafa4d3).
+        let current = json!({"items": [
+            {"resource_ref": "local/terminal/S1", "cwd": "/Users/me/proj", "freshness": {"state": "current"}},
+            {"resource_ref": "local/terminal/S2", "cwd": "/other"},
+            {"resource_ref": "cloud/terminal/S4", "cwd": "/cloud"},
+            {"resource_ref": "local/terminal/S4", "cwd": ""},
+        ]});
+        apply_current_cwds(&mut workspaces, &current);
+        let cwds: Vec<_> = workspaces[0].surfaces.iter().map(|s| s.cwd.as_deref()).collect();
+        assert_eq!(cwds, vec![Some("/Users/me/proj"), Some("/kept"), None, None]);
+        apply_current_cwds(&mut workspaces, &json!({}));
     }
 
     #[test]

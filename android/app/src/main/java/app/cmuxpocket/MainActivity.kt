@@ -569,6 +569,7 @@ fun CmuxApp(
     val phoneWidthStates by viewModel.phoneWidthStates.collectAsState()
     val gatewayCapabilities by viewModel.gatewayCapabilities.collectAsState()
     val activePhoneWidth = selectedSurfaceId?.let { phoneWidthStates[it] }
+    val surfaceLaunchSupported by viewModel.surfaceLaunchSupported.collectAsState()
     val viewportResizeSupported = gatewayCapabilities.contains("terminal.viewport.v1")
     val onPhoneWidthMetrics: (String, TerminalWidthMetrics?, Boolean) -> Unit = { sid, metrics, paused ->
         if (sid.isNotEmpty()) viewModel.updatePhoneWidthMetrics(sid, metrics, paused)
@@ -604,6 +605,7 @@ fun CmuxApp(
 
     var isSidebarExpanded by remember { mutableStateOf(false) }
     var showSessionSurfaceDrawer by remember { mutableStateOf(false) }
+    var showNewClaudeDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
     var showKeyboardPanel by remember { mutableStateOf(false) }
     var commandPhrases by remember { mutableStateOf(settingsManager.commandPhrases) }
@@ -1131,6 +1133,22 @@ fun CmuxApp(
             )
         }
 
+        if (showNewClaudeDialog) {
+            NewClaudeSessionDialog(
+                workspaceName = activeWorkspace?.name.orEmpty(),
+                candidates = claudeCwdCandidates(workspaces, activeWorkspace?.stableKey, selectedSurfaceId, settingsManager.recentClaudeFolders),
+                onDismissRequest = { showNewClaudeDialog = false },
+                onConfirm = { cwd, prompt, onResult ->
+                    viewModel.createSurface(activeWorkspace?.stableKey, cwd = cwd, launchClaude = true, prompt = prompt) { err ->
+                        if (err == null) {
+                            settingsManager.recentClaudeFolders = pushRecentFolder(settingsManager.recentClaudeFolders, cwd)
+                            showNewClaudeDialog = false
+                        } else onResult(err)
+                    }
+                }
+            )
+        }
+
         if (showSessionSurfaceDrawer) {
             var pinnedTabKeys by remember { mutableStateOf(settingsManager.pinnedTabKeys) }
             SessionSurfaceDrawer(
@@ -1142,6 +1160,7 @@ fun CmuxApp(
                 onSelectSurface = { surfaceId -> viewModel.selectSurface(surfaceId) },
                 onCloseSurface = { surfaceId -> requestCloseSurface(surfaceId) },
                 onNewSurfaceClick = { viewModel.createSurface(activeWorkspace?.stableKey) },
+                onNewClaudeClick = if (surfaceLaunchSupported) ({ showNewClaudeDialog = true }) else null,
                 onSelectWorkspace = { key -> viewModel.selectWorkspace(key) },
                 onNewWorkspaceClick = { viewModel.createWorkspace() },
                 onRenameSurface = { surf -> renamingSurface = surf },

@@ -23,4 +23,5 @@
     <string name="drawer_search_hint">按标题或目录搜索标签</string>
     <string name="drawer_search_empty">没有匹配的标签</string>
     <string name="drawer_search_clear">清除搜索</string>
+    <string name="drawer_new_claude">新建 Claude 会话</string>
 </resources>

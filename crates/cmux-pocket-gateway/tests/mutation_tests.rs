@@ -284,3 +284,90 @@ async fn test_workspace_and_surface_rename_close_mutations() {
 
     gw.stop().await;
 }
+
+#[tokio::test]
+async fn test_surface_create_launch_claude_and_rejections() {
+    use std::os::unix::fs::PermissionsExt;
+    let token = "test-token";
+    // Prompt files go next to uploads; keep them out of the real cache dir.
+    let cache = std::env::temp_dir().join(format!("cmux_pocket_mut_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let backend = Arc::new(MockCmuxBackend::default());
+    let gw = Arc::new(
+        CmuxGateway::new("127.0.0.1", 0, token, backend)
+            .expect("Gateway init")
+            .with_uploads_root(cache.join("uploads")),
+    );
+    let listener = gw.start().await.expect("Gateway start");
+    let port = listener.local_addr().expect("Local addr").port();
+    let runner = gw.clone();
+    tokio::spawn(async move {
+        let _ = runner.run_with_listener(listener).await;
+    });
+    let mut ws = authenticate_ws(port, token).await;
+    let dir = std::env::temp_dir().to_string_lossy().to_string();
+
+    let sub = json!({"id": "s", "method": "mobile.events.subscribe",
+        "params": {"topics": ["workspace.tree"]}});
+    ws.send(Message::Text(sub.to_string())).await.unwrap();
+    ws.next().await.unwrap().unwrap();
+
+    let ok = json!({"id": "r1", "method": "mobile.surface.create", "params": {
+        "workspace_key": "ws-main", "cwd": dir, "launch": "claude", "prompt": "it's fine"}});
+    ws.send(Message::Text(ok.to_string())).await.unwrap();
+    let res: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(res["result"]["surface"]["cwd"], dir);
+    // drain the surface_created broadcast
+    ws.next().await.unwrap().unwrap();
+    // The prompt waits in a 0600 file for the new shell (the mock never runs the command).
+    let files: Vec<_> = std::fs::read_dir(cache.join("prompts")).unwrap().flatten().collect();
+    assert_eq!(files.len(), 1);
+    // The guard space is what stops `$(...)` from leaving a bare word claude reads as a subcommand.
+    assert_eq!(std::fs::read_to_string(files[0].path()).unwrap(), "it's fine ");
+    assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+
+    let bad = json!({"id": "r2", "method": "mobile.surface.create", "params": {
+        "workspace_key": "ws-main", "launch": "bash"}});
+    ws.send(Message::Text(bad.to_string())).await.unwrap();
+    let res: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(res["id"], "r2");
+    assert_eq!(res["error"]["code"], -32602);
+
+    // No surface_created broadcast followed the rejection: the next reply is r3's response.
+    let again = json!({"id": "r3", "method": "mobile.surface.create", "params": {
+        "workspace_key": "ws-main", "cwd": "relative"}});
+    ws.send(Message::Text(again.to_string())).await.unwrap();
+    let res: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(res["id"], "r3");
+    assert_eq!(res["error"]["code"], -32602);
+
+    // Present but not a string is an error, not "not sent": no tab, no broadcast.
+    for (i, params) in [
+        json!({"workspace_key": "ws-main", "cwd": 123}),
+        json!({"workspace_key": "ws-main", "launch": true}),
+        json!({"workspace_key": "ws-main", "launch": "claude", "prompt": ["x"]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("t{i}");
+        let req = json!({"id": id, "method": "mobile.surface.create", "params": params});
+        ws.send(Message::Text(req.to_string())).await.unwrap();
+        let res: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(res["id"], id);
+        assert_eq!(res["error"]["code"], -32602, "{res}");
+    }
+    let tree = json!({"id": "w", "method": "mobile.workspace.list", "params": {}});
+    ws.send(Message::Text(tree.to_string())).await.unwrap();
+    let res: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(res["id"], "w", "a rejected create must not broadcast");
+    assert_eq!(std::fs::read_dir(cache.join("prompts")).unwrap().count(), 1);
+
+    gw.stop().await;
+    let _ = std::fs::remove_dir_all(&cache);
+}

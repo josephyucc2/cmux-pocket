@@ -50,6 +50,7 @@ fn test_auth_ok_default_and_custom_capabilities() {
     assert!(caps.iter().any(|c| c == CAP_INPUT_ORDERED));
     assert!(caps.iter().any(|c| c == CAP_MULTI_SURFACE));
     assert!(caps.iter().any(|c| c == "chat.v1"));
+    assert!(caps.iter().any(|c| c == "surface.launch.v1"));
 
     let custom = AuthOk::with_capabilities(
         "session-custom",

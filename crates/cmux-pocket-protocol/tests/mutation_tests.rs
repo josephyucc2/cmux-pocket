@@ -117,3 +117,19 @@ fn test_terminal_viewport_and_host_status() {
     assert_eq!(host_val["cmux_status"]["running"], false);
     assert!(host_val["capabilities"].as_array().unwrap().len() >= 6);
 }
+
+#[test]
+fn test_surface_create_launch_params() {
+    let old: SurfaceCreateParams = serde_json::from_value(json!({"title": "t"})).unwrap();
+    assert!(old.cwd.is_none() && old.launch.is_none() && old.prompt.is_none());
+
+    let raw = json!({"type": "terminal", "cwd": "/tmp", "launch": "claude", "prompt": "hi"});
+    let new: SurfaceCreateParams = serde_json::from_value(raw).unwrap();
+    assert_eq!(new.cwd.as_deref(), Some("/tmp"));
+    assert_eq!(new.launch.as_deref(), Some("claude"));
+    assert_eq!(new.prompt.as_deref(), Some("hi"));
+    assert!(new.extra.is_empty());
+    let back: SurfaceCreateParams =
+        serde_json::from_value(serde_json::to_value(&new).unwrap()).unwrap();
+    assert_eq!(back, new);
+}

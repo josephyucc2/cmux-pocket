@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dlg_new_claude_title">新增 Claude 工作階段</string>
+    <string name="dlg_new_claude_desc">在 \'%1$s\' 中新增分頁並啟動 Claude</string>
+    <string name="dlg_new_claude_folder_label">資料夾</string>
+    <string name="dlg_new_claude_folder_placeholder">例如 ~/Desktop/project</string>
+    <string name="dlg_new_claude_recent">最近用過的資料夾</string>
+    <string name="dlg_new_claude_prompt_label">第一句話（選填）</string>
+    <string name="dlg_new_claude_prompt_placeholder">想請 Claude 做什麼？</string>
+    <string name="dlg_new_claude_start">開始</string>
+    <string name="dlg_new_claude_cancel">取消</string>
+    <string name="dlg_new_claude_starting">啟動中…</string>
+    <string name="dlg_new_claude_err_not_found">找不到資料夾：%1$s</string>
+    <string name="dlg_new_claude_err_absolute">資料夾要寫完整路徑（以 / 或 ~ 開頭）</string>
+    <string name="dlg_new_claude_err_timeout">Mac 沒有及時回應，但分頁可能已經建立了。請先查看分頁清單，再決定是否重試。</string>
+    <string name="dlg_new_claude_err_disconnected">還沒連上 Mac</string>
+    <string name="dlg_new_claude_err_other">無法啟動 Claude：%1$s</string>
+</resources>

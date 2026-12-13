@@ -117,8 +117,10 @@ impl CmuxBackend for AgentTestBackend {
         key: &str,
         title: Option<&str>,
         surf_type: Option<&str>,
+        cwd: Option<&str>,
+        command: Option<&str>,
     ) -> Result<SurfaceInfo, CmuxError> {
-        self.inner.create_surface(key, title, surf_type).await
+        self.inner.create_surface(key, title, surf_type, cwd, command).await
     }
     async fn close_surface(&self, surf_id: &str, key: Option<&str>) -> Result<bool, CmuxError> {
         self.inner.close_surface(surf_id, key).await
