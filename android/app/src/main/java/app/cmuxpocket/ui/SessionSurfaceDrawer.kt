@@ -21,8 +21,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +66,11 @@ fun SessionSurfaceDrawer(
     modifier: Modifier = Modifier,
     needsMe: app.cmuxpocket.needsme.NeedsMeState? = null,
     onOpenNeedsMeItem: (app.cmuxpocket.needsme.NeedsMeItem) -> Unit = {},
+    pinnedKeys: Set<String> = emptySet(),
+    onTogglePin: ((SurfaceInfo) -> Unit)? = null,
+    onOpenTab: (workspaceId: String, surfaceId: String) -> Unit = { _, surfaceId -> onSelectSurface(surfaceId) },
 ) {
+    var query by remember { mutableStateOf("") }
 
     // Open fully expanded: the half-height state hid most workspaces behind a second drag.
     ModalBottomSheet(
@@ -84,9 +91,11 @@ fun SessionSurfaceDrawer(
         },
         modifier = modifier
     ) {
+        // imePadding: the sheet is its own window, so keep the search field above the keyboard.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             // Header: title row (actions) + full-width host summary, so a long Tailscale host
@@ -149,14 +158,39 @@ fun SessionSurfaceDrawer(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
+                    .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (query.isNotBlank()) {
+                    val results = searchTabs(workspaces, query)
+                    if (results.isEmpty()) item {
+                        Text(stringResource(R.string.drawer_search_empty), fontSize = 13.sp, color = C.ink3, modifier = Modifier.padding(start = 2.dp))
+                    }
+                    items(results, key = { (ws, s) -> ws.id + "/" + s.id }) { (ws, s) ->
+                        TabLinkCard(ws, s, s.id == selectedSurfaceId, pinnedKeys, onTogglePin) { onOpenTab(ws.id, s.id); onDismissRequest() }
+                    }
+                } else {
                 val nm = needsMe
                 if (nm != null) {
                     val groups = app.cmuxpocket.needsme.groupNeedsMe(nm)
                     if (groups.isNotEmpty() || nm.stale) item {
                         NeedsMeSection(nm, groups) { item -> onOpenNeedsMeItem(item); onDismissRequest() }
+                    }
+                }
+                val pinned = pinnedTabs(pinnedKeys, workspaces)
+                if (pinned.isNotEmpty()) item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.drawer_pinned),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = C.ink3,
+                            letterSpacing = 0.5.sp,
+                            modifier = Modifier.padding(start = 2.dp)
+                        )
+                        for ((ws, s) in pinned) {
+                            TabLinkCard(ws, s, s.id == selectedSurfaceId, pinnedKeys, onTogglePin) { onOpenTab(ws.id, s.id); onDismissRequest() }
+                        }
                     }
                 }
                 // Section 1: Surface cards grid
@@ -190,6 +224,8 @@ fun SessionSurfaceDrawer(
                                             },
                                             onClose = { onCloseSurface(surface.id) },
                                             onRename = onRenameSurface?.let { cb -> { cb(surface) } },
+                                            pinned = surface.navKey in pinnedKeys,
+                                            onTogglePin = onTogglePin?.let { cb -> { cb(surface) } },
                                             modifier = Modifier.weight(1f).fillMaxHeight()
                                         )
                                     }
@@ -273,9 +309,11 @@ fun SessionSurfaceDrawer(
                         }
                     }
                 }
+                }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            SearchField(query) { query = it }
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }
@@ -285,8 +323,11 @@ private fun SurfaceCard(
     surface: SurfaceInfo,
     isSelected: Boolean,
     onClick: () -> Unit,
-    onClose: () -> Unit,
+    onClose: (() -> Unit)?,
     onRename: (() -> Unit)? = null,
+    pinned: Boolean = false,
+    onTogglePin: (() -> Unit)? = null,
+    subtitle: String? = null,
     modifier: Modifier = Modifier
 ) {
     val agentStatus = surface.agentStatus()
@@ -318,7 +359,7 @@ private fun SurfaceCard(
 
                 Spacer(modifier = Modifier.width(4.dp))
                 var menuExpanded by remember { mutableStateOf(false) }
-                Box {
+                if (onClose != null || onRename != null || onTogglePin != null) Box {
                     IconButton(
                         onClick = { menuExpanded = true },
                         modifier = Modifier.size(24.dp)
@@ -347,7 +388,19 @@ private fun SurfaceCard(
                                 }
                             )
                         }
-                        DropdownMenuItem(
+                        if (onTogglePin != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(if (pinned) R.string.drawer_unpin else R.string.drawer_pin), color = C.ink) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.PushPin, contentDescription = null, tint = C.ink, modifier = Modifier.size(16.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onTogglePin()
+                                }
+                            )
+                        }
+                        if (onClose != null) DropdownMenuItem(
                             text = { Text(stringResource(R.string.menu_close), color = C.red) },
                             leadingIcon = {
                                 Icon(Icons.Default.Close, contentDescription = null, tint = C.red, modifier = Modifier.size(16.dp))
@@ -361,6 +414,7 @@ private fun SurfaceCard(
                 }
             }
 
+            subtitle?.let { Text(it, fontSize = 11.sp, color = C.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Agent status badge
                 if (agentStatus == SurfaceAgentStatus.WORKING) {
@@ -438,6 +492,62 @@ private fun SurfaceCard(
                         modifier = Modifier.padding(start = 6.dp).weight(1f)
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Full-width tab card for pinned / search rows: shows the workspace name, no rename / close (the tab may be in another workspace). */
+@Composable
+private fun TabLinkCard(
+    ws: WorkspaceInfo,
+    s: SurfaceInfo,
+    selected: Boolean,
+    pinnedKeys: Set<String>,
+    onTogglePin: ((SurfaceInfo) -> Unit)?,
+    onClick: () -> Unit,
+) {
+    SurfaceCard(
+        surface = s,
+        isSelected = selected,
+        onClick = onClick,
+        onClose = null,
+        pinned = s.navKey in pinnedKeys,
+        onTogglePin = onTogglePin?.let { cb -> { cb(s) } },
+        subtitle = ws.name,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun SearchField(query: String, onChange: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .padding(top = 8.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(C.sheetRow)
+            .padding(start = 12.dp, end = 4.dp)
+            .heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = onChange,
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = C.ink, fontSize = 14.sp),
+            cursorBrush = SolidColor(C.ink),
+            modifier = Modifier.weight(1f),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text(stringResource(R.string.drawer_search_hint), fontSize = 14.sp, color = C.ink3)
+                    inner()
+                }
+            }
+        )
+        if (query.isNotEmpty()) {
+            IconButton(onClick = { onChange("") }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.drawer_search_clear), tint = C.ink3, modifier = Modifier.size(18.dp))
             }
         }
     }

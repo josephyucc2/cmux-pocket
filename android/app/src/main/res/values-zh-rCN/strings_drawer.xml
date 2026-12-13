@@ -17,4 +17,10 @@
     <string name="drawer_state_idle">空闲</string>
     <string name="drawer_state_needs_input">等待输入</string>
     <string name="drawer_state_unknown">—</string>
+    <string name="drawer_pinned">置顶</string>
+    <string name="drawer_pin">置顶</string>
+    <string name="drawer_unpin">取消置顶</string>
+    <string name="drawer_search_hint">按标题或目录搜索标签</string>
+    <string name="drawer_search_empty">没有匹配的标签</string>
+    <string name="drawer_search_clear">清除搜索</string>
 </resources>

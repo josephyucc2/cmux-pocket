@@ -2,6 +2,19 @@ package app.cmuxpocket.chat.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass.Main as MainPass
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import app.cmuxpocket.ui.QuickSwitchItem
+import app.cmuxpocket.ui.QuickSwitchMenu
+import kotlin.math.abs
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -110,6 +123,7 @@ fun ModeSwitch(chatSelected: Boolean, onSelect: (chat: Boolean) -> Unit, modifie
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatTopBar(
     title: String,
@@ -120,6 +134,10 @@ private fun ChatTopBar(
     onOpenUsage: (() -> Unit)?,
     needsMeBadge: String?,
     onOpenMcp: () -> Unit,
+    quickSwitch: (() -> QuickSwitchMenu)? = null,
+    onQuickSwitch: (QuickSwitchItem) -> Unit = {},
+    // Swipe's TalkBack actions: they need a focusable node, and the menu button is the tab navigation.
+    menuSemantics: Modifier = Modifier,
 ) {
     val (label, color) = when {
         !connected -> R.string.chat_status_disconnected to ChatColors.ink2
@@ -130,14 +148,34 @@ private fun ChatTopBar(
         else -> R.string.chat_status_unknown to ChatColors.ink2
     }
     var menu by remember { mutableStateOf(false) }
+    // Computed once at long press, so the list does not shift while it is open.
+    var quick by remember { mutableStateOf<QuickSwitchMenu?>(null) }
+    val haptic = LocalHapticFeedback.current
+    val longPressLabel = stringResource(R.string.chat_quick_switch)
     Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenDrawer), Alignment.Center) {
+        val menuButton = if (quickSwitch == null) Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenDrawer)
+        else Modifier.size(48.dp).combinedClickable(
+            role = Role.Button, onClick = onOpenDrawer, onLongClickLabel = longPressLabel,
+            onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); quick = quickSwitch() },
+        )
+        Box(menuButton.then(menuSemantics), Alignment.Center) {
             Icon(ChatIcons.Menu, stringResource(R.string.chat_open_sessions), tint = ChatColors.ink2, modifier = Modifier.size(22.dp))
             if (needsMeBadge != null) Box(
                 Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 4.dp).defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
                     .background(ChatColors.clay, androidx.compose.foundation.shape.CircleShape).padding(horizontal = 4.dp),
                 Alignment.Center,
             ) { Text(needsMeBadge, color = ChatColors.onClay, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold) }
+            quick?.let { q ->
+                DropdownMenu(true, { quick = null }, Modifier.background(ChatColors.chip).widthIn(max = 300.dp)) {
+                    QuickSection(R.string.chat_quick_pending, q.pending) { quick = null; onQuickSwitch(it) }
+                    QuickSection(R.string.chat_quick_recent, q.recent) { quick = null; onQuickSwitch(it) }
+                    if (q.pending.isNotEmpty() || q.recent.isNotEmpty()) HorizontalDivider(color = ChatColors.composerLine)
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_quick_all), color = ChatColors.ink, fontSize = 15.sp) },
+                        onClick = { quick = null; onOpenDrawer() },
+                    )
+                }
+            }
         }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -175,6 +213,23 @@ private fun ChatTopBar(
 }
 
 @Composable
+private fun QuickSection(heading: Int, items: List<QuickSwitchItem>, onPick: (QuickSwitchItem) -> Unit) {
+    if (items.isEmpty()) return
+    Text(stringResource(heading), color = ChatColors.ink3, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+    items.forEach { item ->
+        DropdownMenuItem(
+            text = {
+                Column {
+                    Text(item.title, color = ChatColors.ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    item.detail?.let { Text(it, color = ChatColors.ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+            },
+            onClick = { onPick(item) },
+        )
+    }
+}
+
+@Composable
 fun ChatScreen(
     actions: ChatActions,
     title: String,
@@ -184,6 +239,12 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
     onOpenUsage: (() -> Unit)? = null,
     needsMeBadge: String? = null,
+    swipePrevTitle: String? = null,
+    swipeNextTitle: String? = null,
+    onSwipeTab: (step: Int) -> Unit = {},
+    quickSwitch: (() -> QuickSwitchMenu)? = null,
+    onQuickSwitch: (QuickSwitchItem) -> Unit = {},
+    scrollToBottomKey: Int = 0,
 ) {
     val state by actions.state.collectAsState()
     val context = LocalContext.current
@@ -201,29 +262,108 @@ fun ChatScreen(
     val listState = key(state.surfaceId) { rememberLazyListState() }
     val scope = rememberCoroutineScope()
     var composerPx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(listState, scrollToBottomKey) { if (scrollToBottomKey != 0) listState.scrollToItem(0) }
+
+    // Horizontal swipe on the message list switches tab; dragX is the finger-following offset in px.
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var pastThreshold by remember { mutableStateOf(false) }
+    var settle by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val haptic = LocalHapticFeedback.current
+    val swipeTab by rememberUpdatedState(onSwipeTab)
+    val swipeEnabled = swipePrevTitle != null || swipeNextTitle != null
+    val swipeA11y = if (swipeEnabled) {
+        val prev = swipePrevTitle?.let { stringResource(R.string.chat_swipe_prev, it) }
+        val next = swipeNextTitle?.let { stringResource(R.string.chat_swipe_next, it) }
+        Modifier.semantics {
+            customActions = listOfNotNull(
+                prev?.let { CustomAccessibilityAction(it) { swipeTab(-1); true } },
+                next?.let { CustomAccessibilityAction(it) { swipeTab(1); true } },
+            )
+        }
+    } else Modifier
+    val swipeInput = if (!swipeEnabled) Modifier else Modifier.pointerInput(swipePrevTitle != null, swipeNextTitle != null, composerPx) {
+        val slop = viewConfiguration.touchSlop
+        val fastPx = 1000.dp.toPx()
+        val minFlingPx = 48.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = MainPass)
+            if (down.position.y > size.height - composerPx) return@awaitEachGesture
+            settle?.cancel()
+            val tracker = VelocityTracker().also { it.addPosition(down.uptimeMillis, down.position) }
+            var dx = 0f
+            var dy = 0f
+            var locked = false
+            while (true) {
+                val ev = awaitPointerEvent(MainPass)
+                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (ev.changes.size > 1 || (!locked && c.isConsumed)) break
+                if (!c.pressed) break
+                val d = c.positionChange()
+                dx += d.x; dy += d.y
+                tracker.addPosition(c.uptimeMillis, c.position)
+                if (!locked) {
+                    if (abs(dy) > slop && abs(dy) >= abs(dx)) break
+                    if (abs(dx) > slop && abs(dx) > 2 * abs(dy)) locked = true else continue
+                }
+                if (c.isConsumed) break
+                c.consume()
+                val hasTarget = if (dx < 0) swipeNextTitle != null else swipePrevTitle != null
+                dragX = if (hasTarget) dx else dx * 0.15f
+                val passed = hasTarget && abs(dragX) > size.width * 0.3f
+                if (passed != pastThreshold) {
+                    pastThreshold = passed
+                    if (passed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+            pastThreshold = false
+            if (dragX == 0f) return@awaitEachGesture
+            val vx = tracker.calculateVelocity().x
+            val step = if (dragX < 0) 1 else -1
+            val hasTarget = if (step > 0) swipeNextTitle != null else swipePrevTitle != null
+            val fling = abs(vx) > fastPx && abs(dragX) > minFlingPx && (vx < 0) == (dragX < 0)
+            if (hasTarget && (abs(dragX) > size.width * 0.3f || fling)) {
+                dragX = 0f
+                swipeTab(step)
+            } else {
+                val from = dragX
+                settle = scope.launch { animate(from, 0f, animationSpec = tween(180)) { v, _ -> dragX = v } }
+            }
+        }
+    }
 
     BoxWithConstraints(modifier.fillMaxSize().background(ChatColors.bg)) {
         val maxCardHeight = maxHeight * 0.6f
         Column(Modifier.fillMaxSize()) {
-            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage, needsMeBadge) { mcpOpen = true }
+            ChatTopBar(title, state.status, connected, onOpenDrawer, onShowTerminal, onOpenUsage, needsMeBadge, { mcpOpen = true }, quickSwitch, onQuickSwitch, swipeA11y)
             // A new dialog starts at the top of its card, not where the previous one was scrolled to.
             if (state.awaitingChoice) key(state.promptKey) { ChoiceCard(state, actions, expanded, onShowTerminal, Modifier.heightIn(max = maxCardHeight)) }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    !state.hasSession && !state.loading -> Column(
-                        Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally,
-                    ) {
-                        Text(stringResource(R.string.chat_no_session), color = ChatColors.ink2, fontSize = 15.sp)
-                        Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onShowTerminal).padding(horizontal = 16.dp), Alignment.Center) {
-                            Text(stringResource(R.string.chat_go_terminal), color = ChatColors.clayText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Box(Modifier.weight(1f).fillMaxWidth().then(swipeInput)) {
+                Box(Modifier.fillMaxSize().graphicsLayer { translationX = dragX }) {
+                    when {
+                        !state.hasSession && !state.loading -> Column(
+                            Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally,
+                        ) {
+                            Text(stringResource(R.string.chat_no_session), color = ChatColors.ink2, fontSize = 15.sp)
+                            Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onShowTerminal).padding(horizontal = 16.dp), Alignment.Center) {
+                                Text(stringResource(R.string.chat_go_terminal), color = ChatColors.clayText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        state.loading && state.rows.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Spinner(32) }
+                        else -> {
+                            MessageList(state, actions, expanded, listState, { composerPx }) { preview = it }
+                            Box(Modifier.fillMaxWidth().height(12.dp).background(Brush.verticalGradient(listOf(ChatColors.bg, Color0))))
                         }
                     }
-                    state.loading && state.rows.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Spinner(32) }
-                    else -> {
-                        MessageList(state, actions, expanded, listState, { composerPx }) { preview = it }
-                        Box(Modifier.fillMaxWidth().height(12.dp).background(Brush.verticalGradient(listOf(ChatColors.bg, Color0))))
-                    }
                 }
+                // Drawn after the list so messages never cover it.
+                val hintTitle = if (dragX > 0) swipePrevTitle else if (dragX < 0) swipeNextTitle else null
+                if (hintTitle != null) Text(
+                    if (dragX > 0) "‹ $hintTitle" else "$hintTitle ›",
+                    Modifier.align(if (dragX > 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 12.dp).widthIn(max = 160.dp)
+                        .background(if (pastThreshold) ChatColors.clay else ChatColors.chip, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = if (pastThreshold) ChatColors.onClay else ChatColors.ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         // Messages scroll under the composer and fade out towards the bottom edge.

@@ -565,4 +565,22 @@ class ForegroundRecoveryTest {
         }
     }
 
+    @Test
+    fun chatNavigationWaitsForTheTabThenJumpsToLatest() = runBlocking {
+        server.enqueue(gatewaySocket())
+        server.start()
+        val model = TerminalViewModel()
+        try {
+            model.navigateToSurface("ws-main", "surf-1", chat = true)
+            // Not in the tree yet: nothing is applied until the workspace list arrives.
+            assertEquals(0, model.chatJumpToLatest.value)
+            model.connectToServer()
+            withTimeout(8_000) { model.chatJumpToLatest.first { it == 1 } }
+            assertEquals("surf-1", model.selectedSurfaceId.value)
+        } finally {
+            model.disconnect()
+            model.viewModelScope.cancel()
+        }
+    }
+
 }

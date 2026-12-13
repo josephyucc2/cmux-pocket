@@ -181,6 +181,11 @@ class TerminalViewModel : ViewModel() {
     private var connectionValidationError: String? = null
     private var pendingNotificationWorkspaceId: String? = null
     private var pendingNotificationSurfaceId: String? = null
+    private var pendingNotificationChat = false
+
+    // Bumped when a tap (notification, capsule) opens a tab in chat: the chat list jumps to the newest message.
+    private val _chatJumpToLatest = MutableStateFlow(0)
+    val chatJumpToLatest: StateFlow<Int> = _chatJumpToLatest.asStateFlow()
     private val phraseSendMutex = Mutex()
 
     /** Set by MainActivity so chat attachments can be read through its content resolver. */
@@ -950,9 +955,11 @@ class TerminalViewModel : ViewModel() {
         userSelectSurface(surfaceId)
     }
 
-    fun navigateToSurface(workspaceId: String?, surfaceId: String) {
+    /** [chat] opens the tab in chat mode, applied when the tab is found (it may not be in the tree yet). */
+    fun navigateToSurface(workspaceId: String?, surfaceId: String, chat: Boolean = false) {
         pendingNotificationWorkspaceId = workspaceId
         pendingNotificationSurfaceId = surfaceId
+        pendingNotificationChat = chat
         Log.d(tag, "Pending navigation: workspace=$workspaceId surface=$surfaceId workspaces=${_workspaces.value.size}")
         applyPendingNotificationNavigation()
     }
@@ -972,6 +979,11 @@ class TerminalViewModel : ViewModel() {
         pendingNotificationSurfaceId = null
         _selectedWorkspaceKey.value = workspace.stableKey
         userSelectSurface(surfaceId)
+        if (pendingNotificationChat) {
+            pendingNotificationChat = false
+            chatModes.update { it + (surfaceId to true) }
+            _chatJumpToLatest.update { it + 1 }
+        }
         return true
     }
 
