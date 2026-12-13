@@ -323,7 +323,8 @@ async fn test_surface_create_launch_claude_and_rejections() {
     // The prompt waits in a 0600 file for the new shell (the mock never runs the command).
     let files: Vec<_> = std::fs::read_dir(cache.join("prompts")).unwrap().flatten().collect();
     assert_eq!(files.len(), 1);
-    assert_eq!(std::fs::read_to_string(files[0].path()).unwrap(), "it's fine");
+    // The guard space is what stops `$(...)` from leaving a bare word claude reads as a subcommand.
+    assert_eq!(std::fs::read_to_string(files[0].path()).unwrap(), "it's fine ");
     assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
 
     let bad = json!({"id": "r2", "method": "mobile.surface.create", "params": {

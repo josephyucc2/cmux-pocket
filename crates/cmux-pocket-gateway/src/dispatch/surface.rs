@@ -96,8 +96,9 @@ fn write_prompt_file(dir: &Path, prompt: &str) -> std::io::Result<PathBuf> {
         return Err(std::io::Error::other(format!("prompt dir cannot be typed safely: {typed:?}")));
     }
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
-    // `claude -- mcp` still runs the mcp subcommand; a trailing space never names one.
-    let body = if prompt.contains(char::is_whitespace) { prompt.to_string() } else { format!("{prompt} ") };
+    // `claude -- mcp` still runs the mcp subcommand, and `$(...)` eats every trailing newline, so the
+    // prompt is trimmed first and then gets exactly one trailing space: enough to never name one.
+    let body = format!("{} ", prompt.trim_end());
     if let Err(e) = file.write_all(body.as_bytes()) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
@@ -446,7 +447,7 @@ mod tests {
             let template = claude_launch_command(Some("")).len();
             assert_eq!(command.len(), template + 2 * path.as_os_str().len());
             let saved = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(saved.strip_suffix(' ').filter(|_| !prompt.contains(' ')).unwrap_or(&saved), prompt);
+            assert_eq!(saved, format!("{} ", prompt.trim_end()), "{prompt:?}");
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
@@ -454,10 +455,19 @@ mod tests {
     }
 
     #[test]
-    fn single_word_prompt_cannot_name_a_subcommand() {
+    fn trailing_whitespace_never_names_a_subcommand() {
         let dir = scratch("word");
-        let path = write_prompt_file(&dir, "mcp").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mcp ");
+        // `$(command cat f)` drops every trailing newline, so "mcp\n" would reach claude as the
+        // `mcp` subcommand. Exactly one trailing space is what makes it one argument.
+        for (prompt, want) in [
+            ("mcp", "mcp "),
+            ("mcp\n", "mcp "),
+            ("mcp \n\n\t ", "mcp "),
+            ("fix the login bug\n", "fix the login bug "),
+        ] {
+            let path = write_prompt_file(&dir, prompt).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "{prompt:?}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

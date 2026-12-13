@@ -268,7 +268,7 @@
     <string name="dlg_new_claude_starting">启动中…</string>
     <string name="dlg_new_claude_err_not_found">找不到文件夹：%1$s</string>
     <string name="dlg_new_claude_err_absolute">文件夹要写完整路径（以 / 或 ~ 开头）</string>
-    <string name="dlg_new_claude_err_timeout">Mac 没有响应，请再试一次</string>
+    <string name="dlg_new_claude_err_timeout">Mac 没有及时响应，但标签页可能已经建好了。请先查看标签页列表，再决定是否重试。</string>
     <string name="dlg_new_claude_err_disconnected">还没连上 Mac</string>
     <string name="dlg_new_claude_err_other">无法启动 Claude：%1$s</string>
 </resources>

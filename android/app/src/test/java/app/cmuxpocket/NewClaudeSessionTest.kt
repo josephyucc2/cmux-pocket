@@ -60,6 +60,9 @@ class NewClaudeSessionTest {
         assertEquals(ClaudeStartError(NOT_FOUND, "/Users/x/foo"), classifyClaudeStartError(rpc("Working directory not found: /Users/x/foo")))
         assertEquals(ClaudeStartError(NOT_ABSOLUTE), classifyClaudeStartError(rpc("Working directory must be an absolute path: foo")))
         assertEquals(ClaudeStartError(TIMEOUT), classifyClaudeStartError("Gateway request timed out"))
+        // The gateway answers with its own timeout once cmux stops replying: same "may exist already" message.
+        assertEquals(ClaudeStartError(TIMEOUT), classifyClaudeStartError(rpc("Surface creation failed: cmux new-surface timed out after 9s")))
+        assertEquals(ClaudeStartError(TIMEOUT), classifyClaudeStartError(rpc("cmux gave no response")))
         assertEquals(ClaudeStartError(NOT_CONNECTED), classifyClaudeStartError("Failed to send RPC request: WebSocket not connected"))
         assertEquals(ClaudeStartError(NOT_CONNECTED), classifyClaudeStartError("Gateway disconnected"))
         assertEquals(ClaudeStartError(OTHER, "boom"), classifyClaudeStartError(rpc("boom")))

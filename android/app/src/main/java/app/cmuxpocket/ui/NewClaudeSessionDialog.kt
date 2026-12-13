@@ -28,10 +28,17 @@ fun pushRecentFolder(recent: List<String>, folder: String, max: Int = 10): List<
     return (listOf(f) + recent.mapNotNull(::normalizeCwd)).distinct().take(max)
 }
 
+/** TIMEOUT means the Mac never answered in time: the tab may exist anyway, so a retry can open a second one. */
 enum class ClaudeStartErrorKind { NOT_FOUND, NOT_ABSOLUTE, TIMEOUT, NOT_CONNECTED, OTHER }
 
 /** [detail] = path for NOT_FOUND, gateway message for OTHER, else empty. */
 data class ClaudeStartError(val kind: ClaudeStartErrorKind, val detail: String = "")
+
+/** Wording (ours or the gateway's) that says "no answer in time" rather than "refused". */
+private val NO_ANSWER = listOf(
+    "timed out", "timeout", "no response", "no reply", "no answer",
+    "did not respond", "didn't respond", "not responding", "unresponsive"
+)
 
 /** Pull the gateway "message" out of "RPC Error: {json}" (raw text otherwise) and classify it. */
 fun classifyClaudeStartError(raw: String?): ClaudeStartError {
@@ -47,7 +54,7 @@ fun classifyClaudeStartError(raw: String?): ClaudeStartError {
             ClaudeStartError(ClaudeStartErrorKind.NOT_FOUND, msg.removePrefix("Working directory not found:").trim())
         msg.startsWith("Working directory must be an absolute path") ->
             ClaudeStartError(ClaudeStartErrorKind.NOT_ABSOLUTE)
-        msg.contains("timed out", ignoreCase = true) -> ClaudeStartError(ClaudeStartErrorKind.TIMEOUT)
+        NO_ANSWER.any { msg.contains(it, ignoreCase = true) } -> ClaudeStartError(ClaudeStartErrorKind.TIMEOUT)
         msg.contains("not connected", ignoreCase = true) || msg.contains("disconnected", ignoreCase = true) ->
             ClaudeStartError(ClaudeStartErrorKind.NOT_CONNECTED)
         else -> ClaudeStartError(ClaudeStartErrorKind.OTHER, msg)

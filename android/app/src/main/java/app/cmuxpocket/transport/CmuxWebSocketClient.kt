@@ -512,7 +512,9 @@ class CmuxWebSocketClient(
             if (prompt != null) put("prompt", prompt)
             put("mutation_id", mutationId)
         }
-        val result = callRpc("mobile.surface.create", params)
+        // The Gateway creates the tab, then refreshes the cmux tree before it replies: up to ~9 s.
+        // The default 5 s would report success as a timeout and invite a retry that opens a second tab.
+        val result = callRpc("mobile.surface.create", params, timeoutMillis = 15_000)
         return json.decodeFromJsonElement(SurfaceCreateResponse.serializer(), result)
     }
 
