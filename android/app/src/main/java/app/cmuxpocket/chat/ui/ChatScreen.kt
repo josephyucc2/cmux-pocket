@@ -314,7 +314,8 @@ fun ChatScreen(
                     val c = ev.changes.firstOrNull { it.id == down.id }
                     if (c == null) { aborted = true; break }
                     if (ev.changes.size > 1 || (!locked && c.isConsumed)) { aborted = true; break }
-                    if (!c.pressed) break
+                    // 系統取消觸控會合成一個已 consume、時間不前進的放手：當中斷、彈回
+                    if (!c.pressed) { if (c.isConsumed || c.uptimeMillis == c.previousUptimeMillis) aborted = true; break }
                     val d = c.positionChange()
                     dx += d.x; dy += d.y
                     tracker.addPosition(c.uptimeMillis, c.position)
