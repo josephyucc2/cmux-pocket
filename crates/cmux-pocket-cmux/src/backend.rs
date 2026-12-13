@@ -186,12 +186,15 @@ pub trait CmuxBackend: Send + Sync {
         Err(CmuxError::unavailable("close_workspace not supported"))
     }
 
-    /// Creates a new surface/tab inside a workspace.
+    /// Creates a new surface/tab inside a workspace. `cwd` is the starting directory;
+    /// `command` is shell source the terminal runs on start (callers must quote user text).
     async fn create_surface(
         &self,
         workspace_key: &str,
         title: Option<&str>,
         surface_type: Option<&str>,
+        cwd: Option<&str>,
+        command: Option<&str>,
     ) -> Result<SurfaceInfo, CmuxError>;
 
     /// Closes a surface by ID.

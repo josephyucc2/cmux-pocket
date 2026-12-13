@@ -17,4 +17,5 @@
     <string name="drawer_state_idle">Idle</string>
     <string name="drawer_state_needs_input">Needs input</string>
     <string name="drawer_state_unknown">—</string>
+    <string name="drawer_new_claude">New Claude Session</string>
 </resources>

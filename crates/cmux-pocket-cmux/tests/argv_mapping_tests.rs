@@ -59,9 +59,47 @@ fn test_select_workspace_args() {
 }
 
 #[test]
+fn test_new_surface_args_cwd_and_command() {
+    assert_eq!(
+        new_surface_args("ws-123", None, Some("/tmp/a b"), Some("claude 'hi'")),
+        vec![
+            "new-surface",
+            "--workspace",
+            "ws-123",
+            "--type",
+            "terminal",
+            "--focus",
+            "false",
+            "--working-directory",
+            "/tmp/a b",
+            "--command",
+            "claude 'hi'"
+        ]
+    );
+}
+
+#[test]
+fn test_shell_single_quote() {
+    assert_eq!(shell_single_quote("it's"), r"'it'\''s'");
+    assert_eq!(shell_single_quote(""), "''");
+    assert_eq!(shell_single_quote("a\nb"), "'a\nb'");
+    assert_eq!(shell_single_quote("$HOME"), "'$HOME'");
+    assert_eq!(shell_single_quote("`id`"), "'`id`'");
+    assert_eq!(shell_single_quote("你好"), "'你好'");
+}
+
+#[test]
+fn test_claude_launch_command() {
+    assert_eq!(claude_launch_command(None), "claude");
+    assert_eq!(claude_launch_command(Some("  ")), "claude");
+    assert_eq!(claude_launch_command(Some("-v")), "claude -- '-v'");
+    assert_eq!(claude_launch_command(Some("hi 'x'")), r"claude 'hi '\''x'\'''");
+}
+
+#[test]
 fn test_new_surface_args_default_and_custom() {
     assert_eq!(
-        new_surface_args("ws-123", None),
+        new_surface_args("ws-123", None, None, None),
         vec![
             "new-surface",
             "--workspace",
@@ -74,7 +112,7 @@ fn test_new_surface_args_default_and_custom() {
     );
 
     assert_eq!(
-        new_surface_args("ws-123", Some("browser")),
+        new_surface_args("ws-123", Some("browser"), None, None),
         vec![
             "new-surface",
             "--workspace",

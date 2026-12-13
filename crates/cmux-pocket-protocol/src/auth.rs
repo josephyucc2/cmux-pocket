@@ -37,6 +37,9 @@ pub const CAP_NEEDS_ME: &str = "needs_me.v1";
 /// Advertised only after probing that host capability.
 pub const CAP_TERMINAL_VIEWPORT: &str = "terminal.viewport.v1";
 
+/// `mobile.surface.create` understands `cwd`, `launch: "claude"` and `prompt`.
+pub const CAP_SURFACE_LAUNCH: &str = "surface.launch.v1";
+
 /// List of all default capabilities advertised to clients on successful auth.
 pub const ALL_CAPABILITIES: &[&str] = &[
     CAP_RENDER_GRID,
@@ -52,6 +55,7 @@ pub const ALL_CAPABILITIES: &[&str] = &[
     CAP_COMPRESSION_DEFLATE,
     CAP_USAGE,
     CAP_NEEDS_ME,
+    CAP_SURFACE_LAUNCH,
 ];
 
 fn default_auth_type() -> String {

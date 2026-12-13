@@ -96,9 +96,15 @@ pub fn select_workspace_args(workspace_key: &str) -> Vec<String> {
     ]
 }
 
-/// Constructs arguments for `cmux new-surface --workspace <workspace_key> --type <type> --focus false`.
-pub fn new_surface_args(workspace_key: &str, surface_type: Option<&str>) -> Vec<String> {
-    vec![
+/// Constructs arguments for `cmux new-surface --workspace <workspace_key> --type <type> --focus false`,
+/// plus optional `--working-directory <cwd>` and `--command <command>` (shell source run in the new terminal).
+pub fn new_surface_args(
+    workspace_key: &str,
+    surface_type: Option<&str>,
+    cwd: Option<&str>,
+    command: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
         "new-surface".to_string(),
         "--workspace".to_string(),
         workspace_key.to_string(),
@@ -106,7 +112,33 @@ pub fn new_surface_args(workspace_key: &str, surface_type: Option<&str>) -> Vec<
         surface_type.unwrap_or("terminal").to_string(),
         "--focus".to_string(),
         "false".to_string(),
-    ]
+    ];
+    if let Some(cwd) = cwd {
+        args.push("--working-directory".to_string());
+        args.push(cwd.to_string());
+    }
+    if let Some(command) = command {
+        args.push("--command".to_string());
+        args.push(command.to_string());
+    }
+    args
+}
+
+/// Quotes `s` as one POSIX shell word (cmux evals `--command` in the user's shell).
+pub fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Shell command that starts Claude Code, optionally with a first prompt (blank = none).
+pub fn claude_launch_command(prompt: Option<&str>) -> String {
+    match prompt {
+        Some(p) if !p.trim().is_empty() => {
+            // "--" keeps a prompt starting with "-" from being read as a flag.
+            let sep = if p.starts_with('-') { "-- " } else { "" };
+            format!("claude {sep}{}", shell_single_quote(p))
+        }
+        _ => "claude".to_string(),
+    }
 }
 
 /// Constructs arguments for `cmux close-surface --surface <surface_id> [--workspace <workspace_key>]`.

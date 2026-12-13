@@ -257,4 +257,13 @@
     <string name="settings_kb_hint_word_fwd">Word →</string>
     <string name="settings_kb_hint_del_word">Del word</string>
 
+    <string name="dlg_new_claude_title">New Claude Session</string>
+    <string name="dlg_new_claude_desc">Open a new tab in \'%1$s\' and start Claude</string>
+    <string name="dlg_new_claude_folder_label">Folder</string>
+    <string name="dlg_new_claude_folder_placeholder">e.g. ~/Desktop/project</string>
+    <string name="dlg_new_claude_recent">Recent folders</string>
+    <string name="dlg_new_claude_prompt_label">First message (Optional)</string>
+    <string name="dlg_new_claude_prompt_placeholder">What should Claude do?</string>
+    <string name="dlg_new_claude_start">Start</string>
+    <string name="dlg_new_claude_cancel">Cancel</string>
 </resources>

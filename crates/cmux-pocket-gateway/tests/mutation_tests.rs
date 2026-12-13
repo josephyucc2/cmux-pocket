@@ -284,3 +284,44 @@ async fn test_workspace_and_surface_rename_close_mutations() {
 
     gw.stop().await;
 }
+
+#[tokio::test]
+async fn test_surface_create_launch_claude_and_rejections() {
+    let token = "test-token";
+    let (gw, port) = spawn_test_gateway(token).await;
+    let mut ws = authenticate_ws(port, token).await;
+    let dir = std::env::temp_dir().to_string_lossy().to_string();
+
+    let sub = json!({"id": "s", "method": "mobile.events.subscribe",
+        "params": {"topics": ["workspace.tree"]}});
+    ws.send(Message::Text(sub.to_string())).await.unwrap();
+    ws.next().await.unwrap().unwrap();
+
+    let ok = json!({"id": "r1", "method": "mobile.surface.create", "params": {
+        "workspace_key": "ws-main", "cwd": dir, "launch": "claude", "prompt": "it's fine"}});
+    ws.send(Message::Text(ok.to_string())).await.unwrap();
+    let res: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(res["result"]["surface"]["cwd"], dir);
+    // drain the surface_created broadcast
+    ws.next().await.unwrap().unwrap();
+
+    let bad = json!({"id": "r2", "method": "mobile.surface.create", "params": {
+        "workspace_key": "ws-main", "launch": "bash"}});
+    ws.send(Message::Text(bad.to_string())).await.unwrap();
+    let res: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(res["id"], "r2");
+    assert_eq!(res["error"]["code"], -32602);
+
+    // No surface_created broadcast followed the rejection: the next reply is r3's response.
+    let again = json!({"id": "r3", "method": "mobile.surface.create", "params": {
+        "workspace_key": "ws-main", "cwd": "relative"}});
+    ws.send(Message::Text(again.to_string())).await.unwrap();
+    let res: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(res["id"], "r3");
+    assert_eq!(res["error"]["code"], -32602);
+
+    gw.stop().await;
+}

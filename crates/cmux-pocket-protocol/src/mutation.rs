@@ -206,6 +206,15 @@ pub struct SurfaceCreateParams {
     pub surface_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_id: Option<String>,
+    /// Starting directory of the new tab (gateway expands "~", requires an existing absolute path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Program to start in the tab; only "claude" is accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+    /// First message for Claude when `launch` is "claude"; blank = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

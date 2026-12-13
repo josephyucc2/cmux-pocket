@@ -256,4 +256,13 @@
     <string name="settings_kb_hint_word_fwd">进词</string>
     <string name="settings_kb_hint_del_word">删词</string>
 
+    <string name="dlg_new_claude_title">新建 Claude 会话</string>
+    <string name="dlg_new_claude_desc">在 \'%1$s\' 中新建标签页并启动 Claude</string>
+    <string name="dlg_new_claude_folder_label">文件夹</string>
+    <string name="dlg_new_claude_folder_placeholder">例如 ~/Desktop/project</string>
+    <string name="dlg_new_claude_recent">最近的文件夹</string>
+    <string name="dlg_new_claude_prompt_label">第一句话 (可选)</string>
+    <string name="dlg_new_claude_prompt_placeholder">想让 Claude 做什么？</string>
+    <string name="dlg_new_claude_start">开始</string>
+    <string name="dlg_new_claude_cancel">取消</string>
 </resources>

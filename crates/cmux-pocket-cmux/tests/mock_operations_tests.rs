@@ -79,9 +79,10 @@ async fn test_mock_surface_lifecycle() {
     let backend = MockCmuxBackend::new();
 
     let new_surf = backend
-        .create_surface("ws-main", Some("my-tab"), Some("terminal"))
+        .create_surface("ws-main", Some("my-tab"), Some("terminal"), Some("/tmp"), None)
         .await
         .unwrap();
+    assert_eq!(new_surf.cwd.as_deref(), Some("/tmp"));
     assert_eq!(new_surf.title.as_deref(), Some("my-tab"));
     assert_eq!(new_surf.surface_type, "terminal");
 

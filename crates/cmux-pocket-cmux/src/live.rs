@@ -408,9 +408,11 @@ impl CmuxBackend for LiveCmuxBackend {
         workspace_key: &str,
         title: Option<&str>,
         surface_type: Option<&str>,
+        cwd: Option<&str>,
+        command: Option<&str>,
     ) -> Result<SurfaceInfo, CmuxError> {
         let raw = self
-            .run_cmux(&new_surface_args(workspace_key, surface_type))
+            .run_cmux(&new_surface_args(workspace_key, surface_type, cwd, command))
             .await?;
 
         let created_id = extract_surface_id(&raw).ok_or_else(|| {
@@ -441,7 +443,7 @@ impl CmuxBackend for LiveCmuxBackend {
             agent_state: None,
             attention: false,
             dead: false,
-            cwd: None,
+            cwd: cwd.map(ToString::to_string),
             extra: serde_json::Map::new(),
         })
     }
