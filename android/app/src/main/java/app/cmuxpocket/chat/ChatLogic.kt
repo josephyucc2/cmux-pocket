@@ -72,7 +72,7 @@ fun buildChatRows(items: List<ChatItem>, status: SurfaceAgentStatus, pending: Li
                 isLastSegment && status == SurfaceAgentStatus.NEEDS_INPUT -> ChatToolState.WAITING
                 else -> ChatToolState.STOPPED
             }
-            ChatTool(item.toolId ?: item.id, item.name.orEmpty(), item.summary.orEmpty(), item.input.orEmpty(), state, result?.text, result?.lines ?: 0)
+            ChatTool(item.toolId ?: item.id, item.name.orEmpty(), item.summary.orEmpty(), item.input.orEmpty(), state, result?.text, result?.lines ?: 0, item.diff)
         }
         // The newest tool keeps its own line until the segment ends, whatever its state: splitting on
         // "running" added and removed a line with every tool call and every status change.
@@ -263,7 +263,7 @@ fun toolTextTruncated(text: String): Boolean = text.codePointCount(0, text.lengt
 fun toolLabel(tool: ChatTool): String {
     val prefix = when (tool.name.lowercase()) {
         "read" -> "讀取檔案："
-        "edit", "write" -> "修改檔案："
+        "edit", "multiedit", "write" -> "修改檔案："
         "bash" -> "執行指令："
         "repl" -> "執行腳本："
         else -> ""

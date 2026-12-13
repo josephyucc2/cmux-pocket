@@ -38,7 +38,7 @@ const SKIPPED_USER_PREFIXES: &[&str] = &[
     "[Request interrupted",
 ];
 
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(super) fn truncate_chars(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((i, _)) => s[..i].to_string(),
         None => s.to_string(),
@@ -127,7 +127,7 @@ fn tool_summary(name: &str, input: &Value) -> String {
                 None => name.to_string(),
             },
         },
-        "Read" | "Edit" | "Write" => field("file_path")
+        "Read" | "Edit" | "MultiEdit" | "Write" => field("file_path")
             .map(|p| base_name(p).to_string())
             .unwrap_or_else(|| name.to_string()),
         _ => name.to_string(),
@@ -341,14 +341,20 @@ fn assistant_items(v: &Value, prefix: &str) -> Vec<Value> {
             Some("tool_use") => {
                 let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let input = b.get("input").cloned().unwrap_or(Value::Null);
-                items.push(json!({
+                let mut item = json!({
                     "id": id,
                     "kind": "tool",
                     "tool_id": b.get("id").and_then(Value::as_str).unwrap_or(""),
                     "name": name,
                     "summary": tool_summary(name, &input),
                     "input": tool_input_text(name, &input),
-                }));
+                });
+                if let Some(diff) = super::diff::tool_diff(name, &input) {
+                    // The diff carries the content; the path alone keeps apps without diffs from getting it twice.
+                    item["input"] = json!(input.get("file_path").and_then(Value::as_str).unwrap_or(""));
+                    item["diff"] = diff;
+                }
+                items.push(item);
             }
             _ => {}
         }
@@ -537,7 +543,17 @@ fn newest_within_caps(mut items: Vec<Value>) -> Vec<Value> {
     let old = items.len().saturating_sub(FULL_DETAIL_ITEMS);
     for item in &mut items[..old] {
         let field = match item["kind"].as_str() {
-            Some("tool") => "input",
+            Some("tool") => {
+                // Old diffs keep their +N −M; the lines go, counted in `more`.
+                if let Some(diff) = item.get_mut("diff").and_then(Value::as_object_mut) {
+                    let sent = diff.remove("lines").and_then(|l| l.as_array().map(|l| l.iter().filter(|s| *s != "@").count()));
+                    let more = diff.get("more").and_then(Value::as_u64).unwrap_or(0) + sent.unwrap_or(0) as u64;
+                    if more > 0 {
+                        diff.insert("more".into(), json!(more));
+                    }
+                }
+                "input"
+            }
             Some("tool_result") => "text",
             _ => continue,
         };
@@ -877,6 +893,32 @@ mod tests {
         assert_eq!(items[3]["summary"], "c.rs");
         assert_eq!(items[4]["summary"], "Glob");
         assert!(items[4]["input"].as_str().unwrap().contains("pattern"));
+    }
+
+    #[test]
+    fn file_tools_carry_a_diff_and_only_the_path_as_input() {
+        let v = json!({"type":"assistant","uuid":"a1","message":{"content":[
+            {"type":"tool_use","id":"tu1","name":"Edit","input":{"file_path":"/a/b/c.rs","old_string":"x\ny","new_string":"x\nz"}},
+            {"type":"tool_use","id":"tu2","name":"MultiEdit","input":{"file_path":"/a/m.rs","edits":[{"old_string":"p","new_string":"q"}]}},
+            {"type":"tool_use","id":"tu3","name":"Bash","input":{"command":"ls"}},
+        ]}});
+        let items = parse_line(&v.to_string(), "x");
+        assert_eq!(items[0]["summary"], "c.rs");
+        assert_eq!(items[0]["input"], "/a/b/c.rs");
+        assert_eq!(items[0]["diff"], json!({"add": 1, "del": 1, "lines": [" x", "-y", "+z"]}));
+        assert_eq!(items[1]["summary"], "m.rs");
+        assert_eq!(items[1]["diff"]["lines"], json!(["-p", "+q"]));
+        assert!(items[2].get("diff").is_none());
+    }
+
+    #[test]
+    fn old_diffs_keep_counts_without_lines() {
+        let edit = json!({"id": "e", "kind": "tool", "name": "Edit", "input": "/a.rs",
+            "diff": {"add": 1, "del": 1, "lines": ["-a", "@", "+b"], "more": 3}});
+        let mut items = vec![edit];
+        items.extend((0..FULL_DETAIL_ITEMS).map(|i| json!({"id": format!("t{i}"), "kind": "text", "text": "t"})));
+        let out = newest_within_caps(items);
+        assert_eq!(out[0]["diff"], json!({"add": 1, "del": 1, "more": 5}));
     }
 
     #[test]

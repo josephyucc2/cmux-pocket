@@ -25,7 +25,16 @@ data class ChatItem(
     val images: List<ChatImageRef> = emptyList(),
     /** ISO-8601 time of the transcript line; only sent with `compactSummary`. */
     val timestamp: String? = null,
+    /** Edit / MultiEdit / Write only, from Gateways that compute it; [input] is then just the file path. */
+    val diff: ChatDiff? = null,
 )
+
+/**
+ * A tool's line diff: each of [lines] starts with ' ' (unchanged), '-' (removed), '+' (added), or is "@"
+ * for unchanged lines left out. [add] / [del] count the whole diff; [more] lines were cut.
+ */
+@Serializable
+data class ChatDiff(val add: Int = 0, val del: Int = 0, val lines: List<String> = emptyList(), val more: Int = 0)
 
 /** An image inside the transcript ([ref] for `chat.image`) and the file it came from, when known. */
 @Serializable
@@ -53,6 +62,7 @@ data class ChatTool(
     val state: ChatToolState,
     val result: String? = null,
     val resultLines: Int = 0,
+    val diff: ChatDiff? = null,
 )
 
 /** One visible row of the conversation, oldest first in [ChatUiState.rows]. */

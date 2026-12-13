@@ -44,6 +44,11 @@ object ChatColors {
     val waitBg = Color(0xFF2A241A)
     val waitLine = Color(0xFF574A33)
     val waitInk = Color(0xFFECE3D0)
+    // Diff rows: dark tints under the text, brighter marks for the − / + gutter and the +N −M counts.
+    val diffAddBg = Color(0xFF1C3326)
+    val diffDelBg = Color(0xFF3D1E1D)
+    val diffAddInk = Color(0xFF7EC497)
+    val diffDelInk = Color(0xFFE88A85)
     // Bottom sheet (Sessions & Surfaces), sampled from the Claude app's model picker sheet.
     val sheet = Color(0xFF131313)
     val sheetRow = Color(0xFF1E1E1E)

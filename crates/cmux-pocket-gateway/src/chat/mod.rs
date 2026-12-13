@@ -1,6 +1,7 @@
 //! Claude chat view: transcript history / live updates, menu detection, files.
 
 pub mod commands;
+pub mod diff;
 pub mod files;
 pub mod menu;
 pub mod mode;

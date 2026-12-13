@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.sp
 import app.cmuxpocket.R
 import app.cmuxpocket.chat.ChatActions
+import app.cmuxpocket.chat.ChatDiff
 import app.cmuxpocket.chat.ChatRow
 import app.cmuxpocket.chat.ChatTool
 import app.cmuxpocket.chat.ChatToolState
@@ -531,6 +533,10 @@ private fun ToolLine(tool: ChatTool, expanded: SnapshotStateMap<String, Boolean>
         ) {
             StateDot(tool.state)
             Text(toolLabel(tool), color = ChatColors.ink3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            tool.diff?.let {
+                Text("+${it.add}", color = ChatColors.diffAddInk, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                Text("−${it.del}", color = ChatColors.diffDelInk, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            }
             Chevron(open)
         }
         if (open) ToolDetail(tool, expanded)
@@ -550,10 +556,41 @@ private fun copiedToast(toolText: String) =
     if (toolTextTruncated(toolText)) R.string.chat_copied_truncated else R.string.chat_copied
 
 @Composable
+private fun DiffWell(label: String, diff: ChatDiff) {
+    val copy = remember(diff) { diff.lines.joinToString("\n") { if (it == "@") "⋯" else it } }
+    CopyWell(label, copy, toast = if (diff.more > 0) R.string.chat_copied_truncated else R.string.chat_copied) {
+        if (diff.lines.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            // Rows as wide as the longest line (at least the well), so the tints stay bands while scrolling sideways.
+            Column(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).width(IntrinsicSize.Max)) {
+                diff.lines.forEach { line ->
+                    val tag = line.firstOrNull()
+                    val (bg, mark, ink) = when (tag) {
+                        '-' -> Triple(ChatColors.diffDelBg, "−", ChatColors.diffDelInk)
+                        '+' -> Triple(ChatColors.diffAddBg, "+", ChatColors.diffAddInk)
+                        else -> Triple(Color.Transparent, "", ChatColors.ink3)
+                    }
+                    Row(Modifier.fillMaxWidth().background(bg).padding(horizontal = 12.dp)) {
+                        Text(mark, style = mono13, color = ink, modifier = Modifier.width(18.dp))
+                        if (tag == '@') Text("⋯", style = mono13, color = ChatColors.ink3)
+                        else Text(line.drop(1), style = mono13, softWrap = false)
+                    }
+                }
+            }
+        }
+        if (diff.more > 0) Text(
+            stringResource(R.string.chat_diff_truncated, diff.more), color = ChatColors.ink3, fontSize = 13.sp,
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+        )
+    }
+}
+
+@Composable
 private fun ToolDetail(tool: ChatTool, expanded: SnapshotStateMap<String, Boolean>) {
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         val lines = remember(tool.input) { tool.input.trimEnd('\n').lines() }
-        if (tool.input.isNotBlank()) {
+        val diff = tool.diff
+        if (diff != null) DiffWell(tool.input.ifBlank { tool.name }, diff)
+        else if (tool.input.isNotBlank()) {
             val allKey = "toolin:${tool.id}"
             val all = expanded[allKey] == true
             val shown = if (all) lines else lines.take(INPUT_PREVIEW_LINES)

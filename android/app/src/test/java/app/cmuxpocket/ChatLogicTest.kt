@@ -36,6 +36,23 @@ class ChatLogicTest {
         }
     }
 
+    @Test fun fileToolDiffReachesTheToolRowAndIsOptional() {
+        val json = Json { ignoreUnknownKeys = true }
+        val edit = json.decodeFromString<ChatItem>(
+            """{"id":"a:0","kind":"tool","tool_id":"t1","name":"Edit","summary":"c.rs","input":"/a/c.rs",""" +
+                """"diff":{"add":2,"del":1,"lines":[" x","-y","+z","@","+w"],"more":4}}""",
+        )
+        assertEquals(ChatDiff(2, 1, listOf(" x", "-y", "+z", "@", "+w"), 4), edit.diff)
+        // Gateways before diffs send none; diffs of old items keep only the counts.
+        assertNull(json.decodeFromString<ChatItem>("""{"id":"b:0","kind":"tool","name":"Edit","input":"{}"}""").diff)
+        val old = json.decodeFromString<ChatItem>("""{"id":"c:0","kind":"tool","name":"Write","diff":{"add":3,"del":0,"more":3}}""")
+        assertEquals(ChatDiff(add = 3, more = 3), old.diff)
+        val tool = (buildChatRows(listOf(edit), SurfaceAgentStatus.IDLE, emptyList()).single() as ChatRow.Tools).tools.single()
+        assertEquals(edit.diff, tool.diff)
+        assertEquals("修改檔案：c.rs", toolLabel(tool))
+        assertEquals("修改檔案：m.rs", toolLabel(tool.copy(name = "MultiEdit", summary = "m.rs")))
+    }
+
     @Test fun foldedPromptCannotBeAnswered() {
         val long = (1..PROMPT_BODY_LINES + 1).joinToString("\n") { "line $it" }
         assertFalse(promptAnswerable(long, expanded = false))
