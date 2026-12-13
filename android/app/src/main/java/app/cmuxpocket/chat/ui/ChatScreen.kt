@@ -271,6 +271,14 @@ fun ChatScreen(
     val haptic = LocalHapticFeedback.current
     val swipeTab by rememberUpdatedState(onSwipeTab)
     val swipeEnabled = swipePrevTitle != null || swipeNextTitle != null
+    // Swiping can become impossible mid-drag: drop the offset and the capsule instead of leaving them on screen.
+    LaunchedEffect(swipeEnabled) {
+        if (!swipeEnabled) {
+            settle?.cancel()
+            dragX = 0f
+            pastThreshold = false
+        }
+    }
     val swipeA11y = if (swipeEnabled) {
         val prev = swipePrevTitle?.let { stringResource(R.string.chat_swipe_prev, it) }
         val next = swipeNextTitle?.let { stringResource(R.string.chat_swipe_next, it) }
@@ -281,7 +289,11 @@ fun ChatScreen(
             )
         }
     } else Modifier
-    val swipeInput = if (!swipeEnabled) Modifier else Modifier.pointerInput(swipePrevTitle != null, swipeNextTitle != null, composerPx) {
+    // The gesture reads the tab titles live, so a re-render cannot restart it, and composerPx is already a state read.
+    val prevTitle by rememberUpdatedState(swipePrevTitle)
+    val nextTitle by rememberUpdatedState(swipeNextTitle)
+    // No keys: the composer animates its height every frame while dragging, and a key change would cancel the gesture mid-drag.
+    val swipeInput = if (!swipeEnabled) Modifier else Modifier.pointerInput(Unit) {
         val slop = viewConfiguration.touchSlop
         val fastPx = 1000.dp.toPx()
         val minFlingPx = 48.dp.toPx()
@@ -293,40 +305,55 @@ fun ChatScreen(
             var dx = 0f
             var dy = 0f
             var locked = false
-            while (true) {
-                val ev = awaitPointerEvent(MainPass)
-                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
-                if (ev.changes.size > 1 || (!locked && c.isConsumed)) break
-                if (!c.pressed) break
-                val d = c.positionChange()
-                dx += d.x; dy += d.y
-                tracker.addPosition(c.uptimeMillis, c.position)
-                if (!locked) {
-                    if (abs(dy) > slop && abs(dy) >= abs(dx)) break
-                    if (abs(dx) > slop && abs(dx) > 2 * abs(dy)) locked = true else continue
+            // Anything but a normal finger-up (a second finger, another handler took the stream, cancellation) snaps back.
+            var aborted = false
+            var dragHandled = false
+            try {
+                while (true) {
+                    val ev = awaitPointerEvent(MainPass)
+                    val c = ev.changes.firstOrNull { it.id == down.id }
+                    if (c == null) { aborted = true; break }
+                    if (ev.changes.size > 1 || (!locked && c.isConsumed)) { aborted = true; break }
+                    if (!c.pressed) break
+                    val d = c.positionChange()
+                    dx += d.x; dy += d.y
+                    tracker.addPosition(c.uptimeMillis, c.position)
+                    if (!locked) {
+                        if (abs(dy) > slop && abs(dy) >= abs(dx)) { aborted = true; break }
+                        if (abs(dx) > slop && abs(dx) > 2 * abs(dy)) locked = true else continue
+                    }
+                    if (c.isConsumed) { aborted = true; break }
+                    c.consume()
+                    val hasTarget = if (dx < 0) nextTitle != null else prevTitle != null
+                    dragX = if (hasTarget) dx else dx * 0.15f
+                    val passed = hasTarget && abs(dragX) > size.width * 0.3f
+                    if (passed != pastThreshold) {
+                        pastThreshold = passed
+                        if (passed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                 }
-                if (c.isConsumed) break
-                c.consume()
-                val hasTarget = if (dx < 0) swipeNextTitle != null else swipePrevTitle != null
-                dragX = if (hasTarget) dx else dx * 0.15f
-                val passed = hasTarget && abs(dragX) > size.width * 0.3f
-                if (passed != pastThreshold) {
-                    pastThreshold = passed
-                    if (passed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                pastThreshold = false
+                if (dragX != 0f) {
+                    val vx = tracker.calculateVelocity().x
+                    val step = if (dragX < 0) 1 else -1
+                    val hasTarget = if (step > 0) nextTitle != null else prevTitle != null
+                    val fling = abs(vx) > fastPx && abs(dragX) > minFlingPx && (vx < 0) == (dragX < 0)
+                    if (!aborted && hasTarget && (abs(dragX) > size.width * 0.3f || fling)) {
+                        dragX = 0f
+                        dragHandled = true
+                        swipeTab(step)
+                    } else {
+                        val from = dragX
+                        dragHandled = true
+                        settle = scope.launch { animate(from, 0f, animationSpec = tween(180)) { v, _ -> dragX = v } }
+                    }
                 }
-            }
-            pastThreshold = false
-            if (dragX == 0f) return@awaitEachGesture
-            val vx = tracker.calculateVelocity().x
-            val step = if (dragX < 0) 1 else -1
-            val hasTarget = if (step > 0) swipeNextTitle != null else swipePrevTitle != null
-            val fling = abs(vx) > fastPx && abs(dragX) > minFlingPx && (vx < 0) == (dragX < 0)
-            if (hasTarget && (abs(dragX) > size.width * 0.3f || fling)) {
-                dragX = 0f
-                swipeTab(step)
-            } else {
-                val from = dragX
-                settle = scope.launch { animate(from, 0f, animationSpec = tween(180)) { v, _ -> dragX = v } }
+            } finally {
+                // Cancelled mid-drag: leave nothing offset, and never switch on an interrupted gesture.
+                if (!dragHandled) {
+                    pastThreshold = false
+                    dragX = 0f
+                }
             }
         }
     }
