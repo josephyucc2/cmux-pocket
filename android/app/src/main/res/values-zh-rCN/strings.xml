@@ -183,6 +183,8 @@
 
     <!-- Settings · Display -->
     <string name="settings_font_size_title">字号 · 当前终端</string>
+    <string name="settings_keep_screen_on">屏幕保持常亮</string>
+    <string name="settings_keep_screen_on_desc">Pocket 打开时屏幕不会自动关闭（较耗电）</string>
     <string name="font_size_sp_value">%1$s sp</string>
     <string name="settings_font_builtin">Maple Mono NF（内置）</string>
     <string name="settings_font_builtin_desc">Nerd Font v3 图标 + 中日韩等宽</string>

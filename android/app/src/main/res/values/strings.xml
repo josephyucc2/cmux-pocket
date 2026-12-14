@@ -187,6 +187,8 @@
 
     <!-- Settings · Display -->
     <string name="settings_font_size_title">Font size · this terminal</string>
+    <string name="settings_keep_screen_on">Keep screen on</string>
+    <string name="settings_keep_screen_on_desc">The screen stays awake while Pocket is open (uses more battery).</string>
     <string name="font_size_sp_value">%1$s sp</string>
     <string name="settings_font_builtin">Maple Mono NF (built-in)</string>
     <string name="settings_font_builtin_desc">Nerd Font v3 icons + CJK monospace</string>

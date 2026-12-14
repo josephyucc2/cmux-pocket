@@ -53,6 +53,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import app.cmuxpocket.chat.ui.ChatScreen
 import app.cmuxpocket.chat.ui.ModeSwitch
 
@@ -406,6 +407,12 @@ fun CmuxAppRoot(
     var tokenInput by remember { mutableStateOf(settingsManager.token) }
     var fontSizeSp by remember { mutableStateOf(settingsManager.fontSizeSp) }
     var floatingWindowEnabled by remember { mutableStateOf(settingsManager.floatingWindowEnabled) }
+    var keepScreenOn by remember { mutableStateOf(settingsManager.keepScreenOn) }
+    val view = LocalView.current
+    DisposableEffect(view, keepScreenOn) {
+        view.keepScreenOn = keepScreenOn
+        onDispose { view.keepScreenOn = false }
+    }
     CmuxAppTheme(themeMode = themeMode) {
         if (isInPictureInPicture) {
             FloatingTerminalView(
@@ -435,6 +442,11 @@ fun CmuxAppRoot(
                 selectedThemeHex = selectedThemeHex,
                 themeMode = themeMode,
                 floatingWindowEnabled = floatingWindowEnabled,
+                keepScreenOn = keepScreenOn,
+                onKeepScreenOnChange = {
+                    keepScreenOn = it
+                    settingsManager.keepScreenOn = it
+                },
                 isNormalForeground = isNormalForeground,
                 notificationBlock = notificationBlock,
                 onEnterFloatingWindow = onEnterFloatingWindow,
@@ -540,6 +552,8 @@ fun CmuxApp(
     selectedThemeHex: String,
     themeMode: ThemeMode,
     floatingWindowEnabled: Boolean,
+    keepScreenOn: Boolean,
+    onKeepScreenOnChange: (Boolean) -> Unit,
     isNormalForeground: Boolean,
     notificationBlock: NotificationDelivery?,
     onEnterFloatingWindow: () -> Unit,
@@ -1313,6 +1327,8 @@ fun CmuxApp(
                     defaultPhoneWidthMode = enabled
                     settingsManager.defaultPhoneWidthMode = enabled
                 },
+                keepScreenOn = keepScreenOn,
+                onKeepScreenOnChange = onKeepScreenOnChange,
                 accessoryKeys = accessoryKeys,
                 onAccessoryKeysChange = { updated ->
                     accessoryKeys = updated

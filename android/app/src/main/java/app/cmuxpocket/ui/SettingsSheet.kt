@@ -101,6 +101,8 @@ fun SettingsScreen(
     onAccessoryKeysChange: (List<AccessoryKeyItem>) -> Unit = {},
     onResetAccessoryKeys: () -> Unit = {},
     updateManager: app.cmuxpocket.update.UpdateManager? = null,
+    keepScreenOn: Boolean = false,
+    onKeepScreenOnChange: (Boolean) -> Unit = {},
 ) {
     val theme = CmuxTheme.colors
     val uriHandler = LocalUriHandler.current
@@ -358,6 +360,8 @@ fun SettingsScreen(
                                 onThemeModeChange = onThemeModeChange,
                                 defaultPhoneWidthMode = defaultPhoneWidthMode,
                                 onDefaultPhoneWidthModeChange = onDefaultPhoneWidthModeChange,
+                                keepScreenOn = keepScreenOn,
+                                onKeepScreenOnChange = onKeepScreenOnChange,
                             )
                         }
 
@@ -1212,6 +1216,8 @@ fun DisplaySection(
     onThemeModeChange: (ThemeMode) -> Unit,
     defaultPhoneWidthMode: Boolean = false,
     onDefaultPhoneWidthModeChange: (Boolean) -> Unit = {},
+    keepScreenOn: Boolean = false,
+    onKeepScreenOnChange: (Boolean) -> Unit = {},
 ) {
     val theme = CmuxTheme.colors
 
@@ -1292,6 +1298,26 @@ fun DisplaySection(
                 fontSize = 10.sp,
                 color = theme.onSurfaceVariant
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.settings_keep_screen_on),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = theme.onSurface
+                    )
+                    Text(
+                        stringResource(R.string.settings_keep_screen_on_desc),
+                        fontSize = 10.sp,
+                        color = theme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = keepScreenOn, onCheckedChange = onKeepScreenOnChange)
+            }
 
             // Built-in Font Notice
             Row(
