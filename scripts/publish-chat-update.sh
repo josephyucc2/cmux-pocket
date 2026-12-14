@@ -19,7 +19,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 version_code=$(( ($(date -u +%s) - 1577836800) / 60 ))
 version_name="0.4.2-chat.$(git -C "$root" rev-parse --short HEAD)"
 
-(cd "$root/android" && ./gradlew assembleDebug --no-daemon -q \
+# clean: Kotlin inlines BuildConfig.VERSION_CODE / VERSION_NAME, and an incremental build after a plain
+# test build (versionCode 10) kept the stale 10, so the installed app kept offering itself as an update.
+(cd "$root/android" && ./gradlew clean assembleDebug --no-daemon -q \
   -PacceptanceVersionCode="$version_code" -PversionNameOverride="$version_name")
 
 apk="$root/android/app/build/outputs/apk/debug/app-debug.apk"
