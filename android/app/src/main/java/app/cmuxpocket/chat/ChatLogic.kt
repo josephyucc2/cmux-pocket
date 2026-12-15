@@ -170,6 +170,117 @@ private fun acceptPath(raw: String, bare: Boolean): String? {
 fun isImagePath(path: String) = path.startsWith(CHAT_IMAGE_PREFIX) || Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(path)
 fun isMarkdownPath(path: String) = path.endsWith(".md", ignoreCase = true)
 
+private val LINE_SUFFIX = Regex(":\\d+(?::\\d+)?$")
+// A file name with an extension: short, ASCII, at least one letter ("v1.2" is a version, not a file).
+private val NAME_EXT = Regex("[^/]\\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,10}$")
+private val ROOTED_DIR = Regex("^(~|/[^/\\s]+)/")
+// TOKEN_RE with round and square brackets left in the word: they are legal in file names ("a(b).zip", "[id].tsx").
+private val BRACKET_TOKEN_RE = Regex("[^\\s,，。、；;:：（）「」\"'`<>|！？!?{}《》【】“”‘’]+")
+private val CJK_SUFFIX = Regex("^(.*\\.[A-Za-z0-9]{1,10})[\\u3400-\\u9fff\\u3040-\\u30ff]+$")
+// A rooted path that starts right behind a bracket: the word around it is not one relative path.
+private val INNER_ROOT = Regex("[(\\[]~?/")
+// One-letter names that are prose; any other ("a.c") is a file unless a dot follows it ("i.e.").
+private val ABBREVIATIONS = setOf("e.g", "i.e", "a.k.a", "n.b", "p.s", "a.m", "p.m", "v.s", "u.s", "u.k", "u.s.a")
+
+/**
+ * [raw] (a code span, a link target, a word) as a file path worth offering for download, without a trailing
+ * `:line`: a path under `/` or `~/`, or anything ending in `name.ext`. Null for URLs, globs, commands, hidden
+ * files and names without an extension (`feat/chat-tab` is a branch). The Gateway decides what is really readable.
+ */
+fun downloadablePath(raw: String): String? {
+    val t = raw.trim().replace(LINE_SUFFIX, "").trimEnd('.')
+    if (t.isEmpty() || t.endsWith("/") || t[0] in "-@" || t.any { it in "*:<>|\"`\$={}\n" }) return null
+    // Spaces only inside a rooted path: "/Users/me/My File.zip" yes, "cd a/b.sh" and "/loop 5m" no.
+    if (t.any(Char::isWhitespace) && !ROOTED_DIR.containsMatchIn(t)) return null
+    val parts = t.split('/').filter { it.isNotEmpty() }
+    // Hidden files and folders are never served.
+    if (parts.any { it.startsWith('.') && it != "." && it != ".." }) return null
+    val rooted = t.startsWith("/") || t.startsWith("~/")
+    // "/clear" is a slash command, not a file in the root directory.
+    return t.takeIf { if (rooted) parts.size > 1 || '.' in t else NAME_EXT.containsMatchIn(t) }
+}
+
+fun isDownloadablePath(raw: String) = downloadablePath(raw) != null
+
+// "(see /tmp/a.zip)" leaves a bracket on the word that is not the path's, "/tmp/a(b).zip" has its own pair: only unpaired
+// ones at the ends go. Returns how many went from the front, and what is left.
+private fun stripUnpaired(word: String): Pair<Int, String> {
+    var t = word
+    var lead = 0
+    while (t.isNotEmpty()) {
+        val extra = t.count { it in ")]" } - t.count { it in "([" }
+        t = when {
+            extra > 0 && t.last() in ")]" -> t.dropLast(1)
+            extra < 0 && t.first() in "([" -> { lead++; t.drop(1) }
+            else -> break
+        }
+    }
+    return lead to t
+}
+
+/** Index of the bracket that closes the one at [open]; -1 when it stays open or the two kinds cross. */
+private fun closingBracket(t: String, open: Int): Int {
+    val stack = ArrayDeque<Char>()
+    for (i in open until t.length) when (val c = t[i]) {
+        '(', '[' -> stack.addLast(c)
+        ')', ']' -> {
+            if (stack.removeLastOrNull() != (if (c == ')') '(' else '[')) return -1
+            if (stack.isEmpty()) return i
+        }
+    }
+    return -1
+}
+
+private fun isCjk(c: Char) = c in '\u3400'..'\u9fff' || c in '\u3040'..'\u30ff'
+
+/**
+ * The path a word of plain text stands for when tapped at index [at]: the word itself, or what one of its bracket
+ * pairs encloses ("存成(/tmp/a(b).zip)", "Read(src/main.kt)"). A word is never cut at a bracket: "/tmp/a" out of
+ * "/tmp/a(b).zip" would be another file, so anything unclear is no path.
+ */
+private fun plainPath(word: String, at: Int): String? {
+    val (lead, t) = stripUnpaired(word.trimEnd('.'))
+    // Chinese prose runs straight into a path: "檔案在/tmp/a.zip裡".
+    val whole = downloadablePath(t.replace(CJK_PREFIX, "").replace(CJK_SUFFIX, "$1"))
+        ?.takeUnless { it[0] !in "/~" && INNER_ROOT.containsMatchIn(it) }
+    if (whole != null) {
+        // "main.c" and "a.c" are files; "e.g", and one letter on both sides of the dot with a dot after it ("i.e."), are prose.
+        val oneLetters = '/' !in whole && whole.substringAfterLast('.').length == 1 &&
+            whole.substringBeforeLast('.').substringAfterLast('.').length == 1
+        return whole.takeUnless { oneLetters && (word.endsWith('.') || it.lowercase() in ABBREVIATIONS) }
+    }
+    // The word's outermost bracket pairs, and the paths they enclose.
+    val pairs = mutableListOf<IntRange>()
+    var open = t.indexOfFirst { it in "([" }
+    while (open >= 0) {
+        val close = closingBracket(t, open)
+        if (close < 0) return null
+        pairs += open..close
+        open = (close + 1 until t.length).firstOrNull { t[it] in "([" } ?: -1
+    }
+    val paths = pairs.mapNotNull { p -> plainPath(t.substring(p.first + 1, p.last), at - lead - p.first - 1)?.let { p to it } }
+    // The pair under the finger: "輸出(a.zip)(b.zip)" names two files. A tap beside the pairs gets the one that ends
+    // the word, when it is the only path in it and no file name stands in front ("a.zip(b.zip)").
+    // A pair that may name a file but gave no clear path ("(a.zip(b.zip))") never hands the tap to another pair;
+    // a plain label ("[notes](docs/a.md)") does.
+    val unclear = { p: IntRange -> paths.none { it.first == p } && t.substring(p.first + 1, p.last).any { it == '.' || it == '/' } }
+    val (pair, path) = paths.firstOrNull { at - lead in it.first }
+        ?: paths.singleOrNull()?.takeIf { pairs.none(unclear) && it.first == pairs.last() && downloadablePath(t.substring(0, it.first.first)) == null }
+        ?: return null
+    // Outside the pairs: no path in front ("dir/x(y.zip)" may be one name), only Chinese behind.
+    val loose = t.indices.filter { i -> pairs.none { i in it } }
+    return path.takeIf { loose.none { i -> if (i < pair.first) t[i] == '/' else !isCjk(t[i]) } }
+}
+
+/** The downloadable path written as plain text at [offset] (any character of its word), if any. Stricter than a code span: prose is full of dotted words. */
+fun downloadablePathAt(text: String, offset: Int): String? {
+    val clean = URL_RE.replace(text) { " ".repeat(it.value.length) }
+    return BRACKET_TOKEN_RE.findAll(clean).firstOrNull { offset in it.range }?.let { plainPath(it.value, offset - it.range.first) }
+}
+
+/** The file on the Mac behind [path]; empty for an image that only exists inside the transcript. */
+fun realFilePath(path: String) = if (path.startsWith(CHAT_IMAGE_PREFIX)) path.substringAfter('|', "") else path
+
 // Rows are rebuilt on every update while Claude works; rescanning the whole history would stall the UI.
 private val pathCache = object : LinkedHashMap<Pair<Int, String>, List<String>>(64, 0.75f, true) {
     override fun removeEldestEntry(eldest: Map.Entry<Pair<Int, String>, List<String>>) = size > 600

@@ -173,4 +173,17 @@ interface ChatActions {
     /** Reads a file from the Mac; null when it is missing, refused or the connection failed.
      *  [maxPx] asks the gateway for a JPEG thumbnail (old gateways ignore it and send the original). */
     suspend fun readFile(path: String, maxPx: Int? = null): ByteArray?
+    /** The download shown above the composer; null when there is none. */
+    val download: StateFlow<ChatDownload?>
+    /**
+     * Saves a file from the Mac (any type, up to 100 MB) or a pasted image of the conversation shown now through
+     * [sink]. Without a sink (Android 8 and 9) the activity is asked to let the user pick the place once the file's
+     * name is known, and the download waits for [downloadPicked]. False while another download waits, runs or is cleaning up.
+     */
+    fun download(path: String, sink: DownloadSink? = null): Boolean
+    /** The place the user picked for the waiting download, null when they backed out; one nobody waits for is removed. */
+    fun downloadPicked(sink: DownloadSink?)
+    fun cancelDownload()
+    /** Clears a finished or failed download. */
+    fun dismissDownload()
 }

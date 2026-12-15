@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -37,10 +38,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.cmuxpocket.R
 import app.cmuxpocket.chat.detectFilePaths
+import app.cmuxpocket.chat.downloadablePath
+import app.cmuxpocket.chat.downloadablePathAt
 import app.cmuxpocket.chat.isImagePath
 import app.cmuxpocket.chat.isMarkdownPath
 import kotlinx.coroutines.delay
@@ -139,33 +143,64 @@ private fun TextLayoutResult.annotationAt(text: AnnotatedString, tag: String, po
     text.getStringAnnotations(tag, 0, text.length)
         .firstOrNull { a -> (a.start until a.end).any { getBoundingBox(it).contains(pos) } }?.item
 
-/** Text with tappable links and code spans; long press copies the path under the finger, else [LocalMdLongPress] / the whole block. */
+/** The character under [pos]; null on the blank space beside the text. */
+private fun TextLayoutResult.glyphAt(pos: Offset): Int? {
+    val o = getOffsetForPosition(pos)
+    return listOf(o, o - 1).firstOrNull { it in layoutInput.text.indices && getBoundingBox(it).contains(pos) }
+}
+
+/**
+ * Text with tappable links, code spans and file paths: a path opens the file menu (in the chat screen), any other
+ * code span is copied. Long press copies the path under the finger, else [LocalMdLongPress] / the whole block.
+ */
 @Composable
 private fun MdText(text: AnnotatedString, modifier: Modifier = Modifier, style: TextStyle = body) {
     val context = LocalContext.current
     val onLongPress = LocalMdLongPress.current
+    val fileMenus = LocalChatFileHooks.current != null
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    Text(
-        text = text,
-        style = LocalMdTone.current?.let { style.copy(color = it.ink) } ?: style,
-        onTextLayout = { layout = it },
-        modifier = modifier.pointerInput(text, onLongPress) {
-            detectTapGestures(
-                onTap = { pos ->
-                    val l = layout ?: return@detectTapGestures
-                    val url = l.annotationAt(text, TAG_URL, pos)
-                    if (url != null) openWebLink(context, url)
-                    else l.annotationAt(text, TAG_CODE, pos)?.let { copyText(context, it) }
-                },
-                onLongPress = { pos ->
-                    val o = layout?.getOffsetForPosition(pos)
-                    val path = o?.let { text.getStringAnnotations(TAG_PATH, it, it).firstOrNull()?.item }
-                        ?: o?.let { plainPathAt(text.text, it) }
-                    if (path == null && onLongPress != null) onLongPress() else copyText(context, path ?: text.text)
-                },
-            )
-        },
-    )
+    // The tapped path and where; kept after closing so the menu does not jump while it fades out.
+    var menuAt by remember { mutableStateOf<Pair<String, Offset>?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    // propagateMinConstraints: the Text is measured exactly as it was without the Box (table cells fill their column).
+    Box(modifier, propagateMinConstraints = true) {
+        Text(
+            text = text,
+            style = LocalMdTone.current?.let { style.copy(color = it.ink) } ?: style,
+            onTextLayout = { layout = it },
+            modifier = Modifier.pointerInput(text, onLongPress, fileMenus) {
+                detectTapGestures(
+                    onTap = { pos ->
+                        val l = layout ?: return@detectTapGestures
+                        val url = l.annotationAt(text, TAG_URL, pos)
+                        val code = l.annotationAt(text, TAG_CODE, pos)
+                        // A link to a file (`[notes](docs/a.md)`) is a path too; a web link never is.
+                        val path = when {
+                            !fileMenus -> null
+                            url != null || code != null -> downloadablePath(url?.substringBefore('#') ?: code.orEmpty())
+                            else -> l.glyphAt(pos)?.let { downloadablePathAt(text.text, it) }
+                        }
+                        when {
+                            path != null -> { menuAt = path to pos; menuOpen = true }
+                            url != null -> openWebLink(context, url)
+                            code != null -> copyText(context, code)
+                        }
+                    },
+                    onLongPress = { pos ->
+                        val o = layout?.getOffsetForPosition(pos)
+                        val path = o?.let { text.getStringAnnotations(TAG_PATH, it, it).firstOrNull()?.item }
+                            ?: o?.let { plainPathAt(text.text, it) }
+                        if (path == null && onLongPress != null) onLongPress() else copyText(context, path ?: text.text)
+                    },
+                )
+            },
+        )
+        menuAt?.let { (path, at) ->
+            // A dropdown hangs below its parent's bottom left corner: move it to the finger.
+            val offset = with(LocalDensity.current) { DpOffset(at.x.toDp(), (at.y - (layout?.size?.height ?: 0)).toDp()) }
+            FileMenu(menuOpen, path, { menuOpen = false }, offset, preview = isImagePath(path) || isMarkdownPath(path))
+        }
+    }
 }
 
 @Composable

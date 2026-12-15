@@ -13,10 +13,17 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MAX_IMAGE_BYTES: u64 = 10 << 20;
 pub const MAX_MARKDOWN_BYTES: u64 = 1 << 20;
+/// Ceiling for `download: true` reads (any file type); the phone fetches it in chunks.
+pub const MAX_DOWNLOAD_BYTES: u64 = 100 << 20;
+const DOWNLOAD_CHUNK: u64 = 1 << 20;
 pub const MAX_UPLOAD_BYTES: u64 = 20 << 20;
 const MAX_NAME_BYTES: usize = 120;
 
 pub const DENIED: &str = "file not accessible";
+/// Only for `download` reads: the phone shows a separate message for it.
+pub const TOO_LARGE: &str = "file too large";
+/// Only for `download` reads, and only after every check passed, so it leaks nothing about the file system.
+pub const CHANGED: &str = "file changed";
 
 fn denied() -> String {
     DENIED.to_string()
@@ -32,6 +39,29 @@ fn mime_and_limit(path: &Path) -> Option<(&'static str, u64)> {
         "md" => ("text/markdown", MAX_MARKDOWN_BYTES),
         _ => return None,
     })
+}
+
+/// Mime for download mode; unknown extensions are plain bytes.
+fn download_mime(path: &Path) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("md") => "text/markdown",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("txt" | "log") => "text/plain",
+        Some("json") => "application/json",
+        Some("html") => "text/html",
+        Some("csv") => "text/csv",
+        Some("apk") => "application/vnd.android.package-archive",
+        Some("mp4") => "video/mp4",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        _ => "application/octet-stream",
+    }
 }
 
 fn has_hidden_component(path: &Path) -> bool {
@@ -51,7 +81,8 @@ fn expand(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
 /// Reads (a chunk of) a file under the session's working directories.
 ///
 /// `roots` are the session's `cwd` / `launch_working_directory`; a relative
-/// `raw_path` is tried against each in order.
+/// `raw_path` is tried against each in order. `download` lifts the extension
+/// allow-list (all other checks stay), skips thumbnails and caps a reply at 1 MB.
 pub fn read_file(
     roots: &[PathBuf],
     home: Option<&Path>,
@@ -59,6 +90,7 @@ pub fn read_file(
     offset: Option<u64>,
     length: Option<u64>,
     max_px: Option<u32>,
+    download: bool,
 ) -> Result<Value, String> {
     let canon_roots: Vec<PathBuf> = roots.iter().filter_map(|r| fs::canonicalize(r).ok()).collect();
     if canon_roots.is_empty() || raw_path.is_empty() || raw_path.contains('\0') {
@@ -80,7 +112,11 @@ pub fn read_file(
     }
     // The extension is checked on the canonical path so a symlink cannot
     // present a disallowed file under an allowed name.
-    let (mime, limit) = mime_and_limit(&canonical).ok_or_else(denied)?;
+    let (mime, limit) = if download {
+        (download_mime(&canonical), MAX_DOWNLOAD_BYTES)
+    } else {
+        mime_and_limit(&canonical).ok_or_else(denied)?
+    };
 
     // Checked before opening too: opening a FIFO would block forever.
     if !canonical.is_file() {
@@ -88,13 +124,16 @@ pub fn read_file(
     }
     let mut file = File::open(&canonical).map_err(|_| denied())?;
     let meta = file.metadata().map_err(|_| denied())?;
-    if !meta.is_file() || meta.len() > limit {
+    if !meta.is_file() {
         return Err(denied());
+    }
+    if meta.len() > limit {
+        return Err(if download { TOO_LARGE.to_string() } else { denied() });
     }
     let orig_size = meta.len();
     let mut mime = mime;
     let mut thumbnail = false;
-    if let (Some(px), true) = (max_px, mime.starts_with("image/")) {
+    if let (Some(px), true) = (max_px.filter(|_| !download), mime.starts_with("image/")) {
         if let Some((tf, tlen)) = thumbnail_for(&canonical, &meta, px.clamp(64, 2048)) {
             if let Ok(f) = File::open(&tf) {
                 file = f;
@@ -106,21 +145,47 @@ pub fn read_file(
     }
     let size = if thumbnail { file.metadata().map_err(|_| denied())?.len() } else { orig_size };
     let start = offset.unwrap_or(0).min(size);
-    let want = length.unwrap_or(size).min(size - start);
-    file.seek(SeekFrom::Start(start)).map_err(|_| denied())?;
-    let mut buf = Vec::new();
-    file.take(want).read_to_end(&mut buf).map_err(|_| denied())?;
+    let cap = if download { DOWNLOAD_CHUNK } else { u64::MAX };
+    let want = length.unwrap_or(size).min(cap).min(size - start);
+    let buf = read_chunk(&mut file, start, want, download.then_some(&meta))?;
     let mut out = json!({
         "path": canonical.to_string_lossy(),
         "mime": mime,
         "size": size,
         "data_base64": B64.encode(&buf),
     });
+    // The phone compares it across the pieces: a rewrite to the same size between two requests shows only here.
+    // shortcut: a rewrite that keeps both size and mtime (cp -p, same tick) passes; send a content hash if that ever matters.
+    if let Some(ns) = mtime_ns(&meta).filter(|_| download) {
+        out["mtime_ns"] = json!(ns);
+    }
     if thumbnail {
         out["thumbnail"] = json!(true);
         out["original_size"] = json!(orig_size);
     }
     Ok(out)
+}
+
+/// Nanoseconds since 1970; None when the file system gives no usable modification time.
+fn mtime_ns(meta: &fs::Metadata) -> Option<u64> {
+    let since = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_nanos()).ok()
+}
+
+/// Reads `want` bytes at `start`; with `expect` (the handle's metadata from before the read), fails if the
+/// same handle now reports another size or modification time.
+fn read_chunk(file: &mut File, start: u64, want: u64, expect: Option<&fs::Metadata>) -> Result<Vec<u8>, String> {
+    file.seek(SeekFrom::Start(start)).map_err(|_| denied())?;
+    let mut buf = Vec::new();
+    (&*file).take(want).read_to_end(&mut buf).map_err(|_| denied())?;
+    // Re-checked after the read: a file that grew meanwhile would make the phone think it is complete.
+    if let Some(expect) = expect {
+        let now = file.metadata().map_err(|_| denied())?;
+        if now.len() != expect.len() || now.modified().ok() != expect.modified().ok() {
+            return Err(CHANGED.to_string());
+        }
+    }
+    Ok(buf)
 }
 
 /// Cached JPEG thumbnail via macOS `sips`; None = serve the original.
@@ -341,6 +406,56 @@ mod tests {
     }
 
     #[test]
+    fn download_fails_when_the_file_grows_during_the_last_chunk() {
+        let cwd = scratch("grow");
+        let p = cwd.join("g.bin");
+        fs::write(&p, b"0123456789").unwrap();
+        let mut f = File::open(&p).unwrap();
+        let meta = f.metadata().unwrap();
+        assert_eq!(read_chunk(&mut f, 6, 4, Some(&meta)).unwrap(), b"6789");
+        OpenOptions::new().append(true).open(&p).unwrap().write_all(b"more").unwrap();
+        assert_eq!(read_chunk(&mut f, 6, 4, Some(&meta)), Err(CHANGED.to_string()));
+        assert_eq!(read_chunk(&mut f, 6, 4, None).unwrap(), b"6789");
+
+        let roots = vec![cwd.clone()];
+        let v = read_file(&roots, None, "g.bin", Some(6), None, None, true).unwrap();
+        assert_eq!((data_of(&v), v["size"].as_u64()), (b"6789more".to_vec(), Some(14)));
+        let v = read_file(&roots, None, "g.bin", Some(14), None, None, true).unwrap();
+        assert!(data_of(&v).is_empty());
+        assert_eq!(v["size"], 14);
+    }
+
+    #[test]
+    fn download_fails_when_the_file_is_rewritten_to_the_same_size() {
+        let cwd = scratch("rewrite");
+        let p = cwd.join("r.bin");
+        fs::write(&p, b"AAAABBBB").unwrap();
+        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        File::options().write(true).open(&p).unwrap().set_modified(t0).unwrap();
+        let roots = vec![cwd.clone()];
+        let first = read_file(&roots, None, "r.bin", Some(0), Some(4), None, true).unwrap();
+        assert_eq!((data_of(&first), first["mtime_ns"].as_u64()), (b"AAAA".to_vec(), Some(1_700_000_000_000_000_000)));
+
+        let mut f = File::open(&p).unwrap();
+        let meta = f.metadata().unwrap();
+        assert_eq!(read_chunk(&mut f, 4, 4, Some(&meta)).unwrap(), b"BBBB");
+        // Rewritten in place (the open handle sees it): same size, other content, another mtime.
+        let mut w = File::options().write(true).open(&p).unwrap();
+        w.write_all(b"CCCCDDDD").unwrap();
+        w.set_modified(t0 + std::time::Duration::from_secs(1)).unwrap();
+        assert_eq!(read_chunk(&mut f, 4, 4, Some(&meta)), Err(CHANGED.to_string()));
+        assert_eq!(read_chunk(&mut f, 4, 4, None).unwrap(), b"DDDD");
+
+        // The next request reads the new content, and its mtime tells the phone it is not the file it started.
+        let second = read_file(&roots, None, "r.bin", Some(4), Some(4), None, true).unwrap();
+        assert_eq!((data_of(&second), second["size"].as_u64()), (b"DDDD".to_vec(), Some(8)));
+        assert_eq!(second["mtime_ns"].as_u64(), Some(1_700_000_001_000_000_000));
+        // Only download replies carry it.
+        fs::write(cwd.join("a.md"), "x").unwrap();
+        assert!(read_file(&roots, None, "a.md", None, None, None, false).unwrap().get("mtime_ns").is_none());
+    }
+
+    #[test]
     fn prune_drops_oldest_first() {
         let dir = scratch("prune");
         for (i, name) in ["a", "b", "c"].iter().enumerate() {
@@ -362,23 +477,23 @@ mod tests {
         fs::write(launch.join("b.PNG"), [1u8, 2, 3]).unwrap();
         let roots = vec![cwd.clone(), launch.clone()];
 
-        let v = read_file(&roots, None, "a.md", None, None, None).unwrap();
+        let v = read_file(&roots, None, "a.md", None, None, None, false).unwrap();
         assert_eq!(data_of(&v), b"# hello world");
         assert_eq!(v["mime"], "text/markdown");
         assert_eq!(v["size"], 13);
         assert_eq!(v["path"], cwd.join("a.md").to_string_lossy().as_ref());
 
-        let v = read_file(&roots, None, "b.PNG", None, None, None).unwrap();
+        let v = read_file(&roots, None, "b.PNG", None, None, None, false).unwrap();
         assert_eq!(v["mime"], "image/png");
 
         let abs = cwd.join("a.md");
-        let v = read_file(&roots, None, abs.to_str().unwrap(), Some(2), Some(5), None).unwrap();
+        let v = read_file(&roots, None, abs.to_str().unwrap(), Some(2), Some(5), None, false).unwrap();
         assert_eq!(data_of(&v), b"hello");
         assert_eq!(v["size"], 13);
-        let v = read_file(&roots, None, "a.md", Some(100), Some(5), None).unwrap();
+        let v = read_file(&roots, None, "a.md", Some(100), Some(5), None, false).unwrap();
         assert!(data_of(&v).is_empty());
 
-        let v = read_file(&roots, Some(&cwd), "~/a.md", None, None, None).unwrap();
+        let v = read_file(&roots, Some(&cwd), "~/a.md", None, None, None, false).unwrap();
         assert_eq!(data_of(&v), b"# hello world");
     }
 
@@ -399,7 +514,7 @@ mod tests {
         symlink(cwd.join("ok.md"), cwd.join("inside.md")).unwrap();
         fs::write(cwd.join("big.md"), vec![b'x'; (MAX_MARKDOWN_BYTES + 1) as usize]).unwrap();
         let roots = vec![cwd.clone()];
-        let read = |p: &str| read_file(&roots, None, p, None, None, None);
+        let read = |p: &str| read_file(&roots, None, p, None, None, None, false);
 
         assert!(read("ok.md").is_ok());
         assert!(read("inside.md").is_ok(), "symlink inside the root is fine");
@@ -419,7 +534,7 @@ mod tests {
         }
         let outside = base.join("outside.md");
         assert!(read(outside.to_str().unwrap()).is_err());
-        assert!(read_file(&[], None, "ok.md", None, None, None).is_err());
+        assert!(read_file(&[], None, "ok.md", None, None, None, false).is_err());
         // exactly at the limit is allowed
         fs::write(cwd.join("edge.md"), vec![b'x'; MAX_MARKDOWN_BYTES as usize]).unwrap();
         assert!(read("edge.md").is_ok());
@@ -523,10 +638,10 @@ mod tests {
         let home = scratch("thumb-home");
         // thumbnail_for reads $HOME; point it at scratch (tests in this module share the env)
         std::env::set_var("HOME", &home);
-        let orig = read_file(&roots, None, "big.png", None, None, None).unwrap();
+        let orig = read_file(&roots, None, "big.png", None, None, None, false).unwrap();
         assert_eq!(orig["mime"], "image/png");
         assert!(orig.get("thumbnail").is_none());
-        let t = read_file(&roots, None, "big.png", None, None, Some(64)).unwrap();
+        let t = read_file(&roots, None, "big.png", None, None, Some(64), false).unwrap();
         assert_eq!(t["mime"], "image/jpeg");
         assert_eq!(t["thumbnail"], true);
         assert_eq!(t["original_size"], orig["size"]);
@@ -535,12 +650,63 @@ mod tests {
         let dir = home.join("Library/Caches/cmux-pocket-chat/thumbs");
         let n = fs::read_dir(&dir).unwrap().count();
         assert_eq!(n, 1);
-        let t2 = read_file(&roots, None, "big.png", Some(1), Some(10), Some(64)).unwrap();
+        let t2 = read_file(&roots, None, "big.png", Some(1), Some(10), Some(64), false).unwrap();
         assert_eq!(data_of(&t2).len(), 10);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "cache hit");
         // non-images ignore max_px
         fs::write(cwd.join("a.md"), "x").unwrap();
-        assert!(read_file(&roots, None, "a.md", None, None, Some(64)).unwrap().get("thumbnail").is_none());
+        assert!(read_file(&roots, None, "a.md", None, None, Some(64), false).unwrap().get("thumbnail").is_none());
+    }
+
+    #[test]
+    fn download_reads_any_type_in_chunks_and_keeps_the_checks() {
+        let base = scratch("dl");
+        let cwd = base.join("proj");
+        fs::create_dir_all(cwd.join(".git")).unwrap();
+        fs::create_dir_all(cwd.join("sub")).unwrap();
+        fs::write(base.join("outside.zip"), "secret").unwrap();
+        fs::write(cwd.join("a.zip"), "PKzip").unwrap();
+        fs::write(cwd.join("Main.kt"), "fun main() {}").unwrap();
+        fs::write(cwd.join("Makefile"), "all:").unwrap();
+        fs::write(cwd.join(".env"), "K=v").unwrap();
+        fs::write(cwd.join(".git/config"), "c").unwrap();
+        symlink(base.join("outside.zip"), cwd.join("link.zip")).unwrap();
+        fs::write(cwd.join("big.bin"), vec![7u8; (DOWNLOAD_CHUNK + 5) as usize]).unwrap();
+        fs::write(cwd.join("note.zip"), "x").unwrap();
+        let roots = vec![cwd.clone()];
+        let dl = |p: &str, o, l| read_file(&roots, None, p, o, l, Some(64), true);
+
+        let v = dl("a.zip", None, None).unwrap();
+        assert_eq!((data_of(&v), v["mime"].as_str().unwrap()), (b"PKzip".to_vec(), "application/zip"));
+        assert_eq!(data_of(&dl("Main.kt", None, None).unwrap()), b"fun main() {}");
+        let v = dl("Makefile", None, None).unwrap();
+        assert_eq!((data_of(&v), v["mime"].as_str().unwrap()), (b"all:".to_vec(), "application/octet-stream"));
+        let v = dl("Main.kt", Some(4), Some(4)).unwrap();
+        assert_eq!((data_of(&v), v["size"].as_u64().unwrap()), (b"main".to_vec(), 13));
+
+        let v = dl("big.bin", None, None).unwrap();
+        assert_eq!((data_of(&v).len() as u64, v["size"].as_u64().unwrap()), (DOWNLOAD_CHUNK, DOWNLOAD_CHUNK + 5));
+        let v = dl("big.bin", None, Some(u64::MAX)).unwrap();
+        assert_eq!(data_of(&v).len() as u64, DOWNLOAD_CHUNK);
+        let v = dl("big.bin", Some(DOWNLOAD_CHUNK), None).unwrap();
+        assert_eq!(data_of(&v).len(), 5);
+
+        let outside = base.join("outside.zip");
+        for bad in [".env", ".git/config", "../outside.zip", outside.to_str().unwrap(), "link.zip", "sub", "missing.bin"] {
+            assert_eq!(dl(bad, None, None), Err(DENIED.to_string()), "{bad}");
+        }
+
+        let f = File::create(cwd.join("huge.bin")).unwrap();
+        f.set_len(MAX_DOWNLOAD_BYTES + 1).unwrap();
+        assert_eq!(dl("huge.bin", None, None), Err(TOO_LARGE.to_string()));
+        f.set_len(MAX_DOWNLOAD_BYTES).unwrap();
+        assert!(dl("huge.bin", None, Some(10)).is_ok());
+
+        // without download nothing changes: .zip denied, oversized .md denied (not TOO_LARGE)
+        fs::write(cwd.join("big.md"), vec![b'x'; (MAX_MARKDOWN_BYTES + 1) as usize]).unwrap();
+        for p in ["a.zip", "big.md"] {
+            assert_eq!(read_file(&roots, None, p, None, None, None, false), Err(DENIED.to_string()), "{p}");
+        }
     }
 
     trait ModeBits {

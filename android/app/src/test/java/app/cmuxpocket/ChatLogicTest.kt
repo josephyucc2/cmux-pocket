@@ -361,4 +361,134 @@ class ChatLogicTest {
         assertTrue(mcpCanReconnect("failed") && mcpCanReconnect("connected") && mcpCanReconnect("pending"))
         assertFalse(mcpCanReconnect("needs_auth") || mcpCanReconnect("disabled"))
     }
+
+    @Test fun downloadablePathsAreFilesNotCommandsOrUrls() {
+        assertEquals("/Users/me/out.zip", downloadablePath("/Users/me/out.zip"))
+        assertEquals("~/notes/todo", downloadablePath("~/notes/todo"))
+        assertEquals("a/b.zip", downloadablePath("a/b.zip"))
+        assertEquals("build.gradle", downloadablePath(" build.gradle "))
+        assertEquals("src/Main.kt", downloadablePath("src/Main.kt:42"))
+        assertEquals("src/Main.kt", downloadablePath("src/Main.kt:42:7"))
+        assertEquals("/Users/me/My File.zip", downloadablePath("/Users/me/My File.zip"))
+        assertEquals("app/(tabs)/[id].tsx", downloadablePath("app/(tabs)/[id].tsx"))
+        for (no in listOf(
+            "https://example.com/a.zip", "localhost:3000/x.js", "src/**/*.kt", "*.md", "git status", "cd a/b.sh",
+            "/clear", "/loop 5m", "feat/chat-tab", ".env", ".git/config", "a/.ssh/id.pub", "--no-daemon",
+            "@types/node.js", "v1.2", "src/", "foo.bar()", "a=b.txt", "", "~",
+        )) assertFalse(no, isDownloadablePath(no))
+    }
+
+    @Test fun downloadablePathAtReadsThePathUnderTheFinger() {
+        assertEquals("/tmp/a.zip", downloadablePathAt("看 /tmp/a.zip 這個", 5))
+        assertNull(downloadablePathAt("看 /tmp/a.zip 這個", 0))
+        assertNull(downloadablePathAt("看 /tmp/a.zip 這個", 13))
+        // Chinese text stuck to both ends of the path.
+        assertEquals("/tmp/a.zip", downloadablePathAt("檔案在/tmp/a.zip裡", 6))
+        assertEquals("~/out/app.apk", downloadablePathAt("放在~/out/app.apk。", 5))
+        assertEquals("src/Main.kt", downloadablePathAt("見 src/Main.kt:42 那行", 4))
+        assertEquals("report.pdf", downloadablePathAt("打開 report.pdf 看", 5))
+        assertNull(downloadablePathAt("見 https://example.com/a.zip", 12))
+        assertNull(downloadablePathAt("比對 src/*.kt 全部", 5))
+        assertNull(downloadablePathAt("e.g. this and/or that", 1))
+        assertNull(downloadablePathAt("e.g. this and/or that", 12))
+    }
+
+    @Test fun downloadablePathAtTakesOneLetterExtensionsAndBracketsInNames() {
+        assertEquals("main.c", downloadablePathAt("編譯 main.c 看看", 4))
+        assertEquals("util.h", downloadablePathAt("see util.h.", 6))
+        for (prose in listOf("e.g", "i.e.", "a.k.a", "U.S.A")) assertNull(prose, downloadablePathAt("the $prose thing", 5))
+
+        // Any character of the name gives the whole path, the brackets included.
+        for ((text, path) in listOf(
+            "放在 /tmp/a(b).zip 裡" to "/tmp/a(b).zip",
+            "檔案在/tmp/a(b).zip裡" to "/tmp/a(b).zip",
+            "(見 /tmp/a(b).zip)" to "/tmp/a(b).zip",
+            "(/tmp/a(b).zip)." to "/tmp/a(b).zip",
+            "改 app/(tabs)/[id].tsx:12 那行" to "app/(tabs)/[id].tsx",
+            "存成 report[1].pdf。" to "report[1].pdf",
+        )) {
+            val start = text.indexOf(path)
+            for (i in start until start + path.length) assertEquals("$text @$i", path, downloadablePathAt(text, i))
+        }
+        // Brackets around a path, or before it, are not part of it.
+        assertEquals("/tmp/a.zip", downloadablePathAt("(/tmp/a.zip)", 3))
+        assertEquals("/tmp/a.zip", downloadablePathAt("[/tmp/a.zip]", 3))
+        assertEquals("config.json", downloadablePathAt("讀取(config.json)", 5))
+        assertEquals("/tmp/a.zip", downloadablePathAt("open(/tmp/a.zip)", 8))
+        assertNull(downloadablePathAt("f(x) and [1]", 1))
+    }
+
+    @Test fun downloadablePathAtNeverCutsAPathAtABracket() {
+        // Every character of the word, the text around the path included, gives the whole path.
+        for ((text, path) in listOf(
+            "存成(/tmp/a(b).zip)" to "/tmp/a(b).zip",
+            "存成[/tmp/a[b].zip]" to "/tmp/a[b].zip",
+            "存成(/tmp/a[b].zip)吧" to "/tmp/a[b].zip",
+            "(存成[/tmp/a(b).zip])." to "/tmp/a(b).zip",
+            "(~/out/a(1)/b[2].tar.gz)" to "~/out/a(1)/b[2].tar.gz",
+            "open(/tmp/a.zip)" to "/tmp/a.zip",
+            "Read(src/main(1).kt)" to "src/main(1).kt",
+            "[notes](docs/a(1).md)" to "docs/a(1).md",
+            "讀取(config.json)後" to "config.json",
+            "報告(1).pdf" to "報告(1).pdf",
+            "a.c" to "a.c",
+        )) for (i in text.indices) assertEquals("$text @$i", path, downloadablePathAt(text, i))
+
+        // Inside a sentence: the path at every character of it, and never a piece of it anywhere.
+        for ((text, path) in listOf(
+            "已經 存成(/tmp/a(b).zip) 了" to "/tmp/a(b).zip",
+            "已經存成[/tmp/a[b].zip]，請看" to "/tmp/a[b].zip",
+            "(see /tmp/a(b).zip)" to "/tmp/a(b).zip",
+            "編譯 a.c 看看" to "a.c",
+            "改 lib/a.c:12。" to "lib/a.c",
+        )) {
+            val start = text.indexOf(path)
+            for (i in text.indices) {
+                val got = downloadablePathAt(text, i)
+                if (i in start until start + path.length) assertEquals("$text @$i", path, got) else assertTrue("$text @$i: $got", got == null || got == path)
+            }
+        }
+
+        // Unclear is no menu: an open bracket, a note stuck behind the name, a path in front of the brackets.
+        for (text in listOf("存成(/tmp/a(b).zip", "存成[~/a.zip", "a.zip(3MB)", "dir/x(y.zip)", "f(a)(b)", "存成(/tmp/a[b).zip]")) {
+            for (i in text.indices) assertNull("$text @$i", downloadablePathAt(text, i))
+        }
+
+        // One letter on each side of the dot: a file, unless it is a known abbreviation or a dot follows.
+        for (prose in listOf("e.g", "e.g.", "i.e", "i.e.,", "a.k.a", "A.K.A.", "U.S", "p.m", "a.c.")) {
+            for (i in 4 until 4 + prose.length) assertNull("$prose @$i", downloadablePathAt("the $prose thing", i))
+        }
+        assertEquals("x.h", downloadablePathAt("include x.h, then", 9))
+    }
+
+    @Test fun downloadablePathAtTakesTheTappedOfSeveralBracketedPaths() {
+        // Each path at every character of its own bracket pair (the brackets too), and no menu anywhere else in the word.
+        for ((text, paths) in listOf(
+            "輸出(a.zip)(b.zip)" to listOf("a.zip", "b.zip"),
+            "(a.zip)(b.zip)" to listOf("a.zip", "b.zip"),
+            "(a.zip)(b.zip)." to listOf("a.zip", "b.zip"),
+            "見(/tmp/a.zip)[b.zip](c/d(1).kt)吧" to listOf("/tmp/a.zip", "b.zip", "c/d(1).kt"),
+            "(輸出(a.zip)(b.zip))" to listOf("a.zip", "b.zip"),
+            "(見(a.zip)(b.zip)" to listOf("a.zip", "b.zip"),
+            "f(a.zip)(b)" to listOf("a.zip"),
+            // A file name in front of the bracket: only the tapped one, never the other.
+            "a.zip(b.zip)" to listOf("b.zip"),
+            // Something other than Chinese behind, or a path in front: unclear.
+            "(a.zip)x(b.zip)" to listOf("b.zip"),
+            "dir/x(a.zip)(b.zip)" to emptyList(),
+            // Unclear inside its pair: no menu there, never the neighbour.
+            "輸出(a.zip(b.zip))(c.zip)" to listOf("b.zip", "c.zip"),
+        )) for (i in text.indices) {
+            val expected = paths.firstOrNull { p -> text.lastIndexOf(p).let { i in it - 1..it + p.length } }
+            assertEquals("$text @$i", expected, downloadablePathAt(text, i))
+        }
+        // One bracketed path that ends the word still speaks for all of it, a link's label included.
+        for (i in "[notes](docs/a.md)".indices) assertEquals("docs/a.md", downloadablePathAt("[notes](docs/a.md)", i))
+    }
+
+    @Test fun realFilePathOfTranscriptImages() {
+        assertEquals("/up/a.png", realFilePath(chatImagePath(ChatImageRef("r1", "/up/a.png"))))
+        assertEquals("", realFilePath(chatImagePath(ChatImageRef("r1"))))
+        assertEquals("a/b.zip", realFilePath("a/b.zip"))
+    }
 }

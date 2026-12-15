@@ -1,13 +1,21 @@
 package app.cmuxpocket.chat.ui
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.annotation.StringRes
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -40,21 +48,28 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.cmuxpocket.R
 import app.cmuxpocket.chat.CHAT_IMAGE_PREFIX
 import app.cmuxpocket.chat.ChatActions
+import app.cmuxpocket.chat.ChatDownload
+import app.cmuxpocket.chat.DownloadError
 import app.cmuxpocket.chat.isImagePath
 import app.cmuxpocket.chat.isMarkdownPath
 import app.cmuxpocket.chat.markdownPreview
 import app.cmuxpocket.chat.middleEllipsis
+import app.cmuxpocket.chat.realFilePath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -133,6 +148,35 @@ private fun decodeFull(bytes: ByteArray?) = decode(bytes) { w, h, s ->
 private fun fileName(path: String) =
     if (path.startsWith(CHAT_IMAGE_PREFIX)) path.substringAfter('|').substringAfterLast('/').ifEmpty { "圖片" } else path.substringAfterLast('/')
 
+/** What a file menu can do with a path on the Mac; provided by the chat screen, null anywhere else. */
+internal class ChatFileHooks(val download: (path: String) -> Unit, val preview: (path: String) -> Unit)
+internal val LocalChatFileHooks = staticCompositionLocalOf<ChatFileHooks?> { null }
+
+@Composable
+private fun MenuItem(@StringRes label: Int, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(stringResource(label), color = ChatColors.ink, fontSize = 15.sp) }, onClick = onClick)
+}
+
+/** The menu for a file on the Mac or a pasted image: download, copy its path and, with [preview], open it full screen. */
+@Composable
+internal fun FileMenu(expanded: Boolean, path: String, onDismiss: () -> Unit, offset: DpOffset = DpOffset.Zero, preview: Boolean = false) {
+    val context = LocalContext.current
+    val hooks = LocalChatFileHooks.current
+    // An image that only exists inside the transcript can be downloaded, but has no path to copy.
+    val file = realFilePath(path)
+    DropdownMenu(expanded, onDismiss, Modifier.background(ChatColors.chip), offset = offset) {
+        // What "download" will fetch, shown before it is pressed: a path cut out of plain text can stop short of
+        // the file that was meant ("/tmp/My Report.zip" gives "/tmp/My").
+        if (file.isNotEmpty()) Text(
+            middleEllipsis(file, 56), color = ChatColors.ink2, fontSize = 12.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+        if (hooks != null) MenuItem(R.string.chat_download) { onDismiss(); hooks.download(path) }
+        if (file.isNotEmpty()) MenuItem(R.string.chat_copy_path) { onDismiss(); copyText(context, file) }
+        if (hooks != null && preview) MenuItem(R.string.chat_preview) { onDismiss(); hooks.preview(path) }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatFileStrip(
@@ -151,11 +195,19 @@ fun ChatFileStrip(
             itemsIndexed(images, key = { _, p -> p }) { _, path ->
                 val r = rememberLoaded(thumbKey(surfaceId, rowKey, path)) { decodeThumb(actions.readFile(path, THUMB_PX)) }
                 if (r == null) return@itemsIndexed
+                // Outside the chat screen an image that only exists inside the transcript has nothing to offer.
+                val hasMenu = LocalChatFileHooks.current != null || realFilePath(path).isNotEmpty()
+                var menu by remember { mutableStateOf(false) }
                 Column(
                     Modifier.padding(end = 10.dp).width(132.dp)
-                        .combinedClickable(onClick = { onOpen(ChatPreview.Image(path)) }, onLongClick = { copyText(context, path) })
+                        .combinedClickable(
+                            onClick = { onOpen(ChatPreview.Image(path)) },
+                            onLongClickLabel = stringResource(R.string.chat_file_actions),
+                            onLongClick = { menu = hasMenu },
+                        )
                         .semantics { contentDescription = context.getString(R.string.chat_image_description, fileName(path)) },
                 ) {
+                    FileMenu(menu, path, { menu = false })
                     Box(
                         Modifier.size(132.dp, 176.dp).clip(RoundedCornerShape(10.dp))
                             .border(1.dp, ChatColors.composerLine, RoundedCornerShape(10.dp)).background(ChatColors.composer),
@@ -177,12 +229,16 @@ fun ChatFileStrip(
         // Shown only once read: a file that is missing or denied never gets a card.
         if (r !is String) return@forEach
         val shape = RoundedCornerShape(12.dp)
+        var menu by remember(path) { mutableStateOf(false) }
+        // Outside the Row: an extra child there would get its own spacing.
+        Box(Modifier.padding(start = 16.dp)) { FileMenu(menu, path, { menu = false }) }
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().heightIn(min = 72.dp)
                 .clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)
                 .combinedClickable(
                     onClick = { onOpen(ChatPreview.Markdown(path, r)) },
-                    onLongClick = { copyText(context, path) },
+                    onLongClickLabel = stringResource(R.string.chat_file_actions),
+                    onLongClick = { menu = true },
                 )
                 .padding(start = 12.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -224,7 +280,6 @@ internal fun Spinner(size: Int, color: Color = ChatColors.clay) {
 @Composable
 private fun OverlayBar(path: String, onClose: () -> Unit, modifier: Modifier = Modifier) {
     var menu by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     Row(modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose, Modifier.size(48.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.chat_back), tint = ChatColors.ink2)
@@ -237,12 +292,7 @@ private fun OverlayBar(path: String, onClose: () -> Unit, modifier: Modifier = M
             IconButton(onClick = { menu = true }, Modifier.size(48.dp)) {
                 Icon(Icons.Default.MoreVert, stringResource(R.string.chat_more), tint = ChatColors.ink2)
             }
-            DropdownMenu(menu, { menu = false }, Modifier.background(ChatColors.chip)) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_copy_path), color = ChatColors.ink, fontSize = 15.sp) },
-                    onClick = { menu = false; copyText(context, path) },
-                )
-            }
+            FileMenu(menu, path, { menu = false })
         }
     }
 }
@@ -305,5 +355,70 @@ private fun ImageViewer(path: String, actions: ChatActions, onClose: () -> Unit)
             else -> Unit
         }
         OverlayBar(path, onClose, Modifier.background(Color(0x99000000)))
+    }
+}
+
+private fun openDownload(context: Context, uri: Uri, name: String) {
+    // No app for this type, or the file was deleted in the meantime: then asking for its type can throw as well.
+    runCatching {
+        // A provider that only knows a wildcard for the document would hand it to any app: the name says more.
+        val type = context.contentResolver.getType(uri)?.takeUnless { '*' in it }
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(view)
+    }.onFailure { Toast.makeText(context, R.string.chat_download_no_app, Toast.LENGTH_SHORT).show() }
+}
+
+@Composable
+private fun BarButton(@StringRes label: Int, color: Color = ChatColors.clayText, onClick: () -> Unit) {
+    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp), Alignment.Center) {
+        Text(stringResource(label), color = color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** The current download: progress with cancel, then where the file went (with "open") or why it failed. */
+@Composable
+internal fun DownloadBar(actions: ChatActions, modifier: Modifier = Modifier) {
+    val d = actions.download.collectAsState().value ?: return
+    val context = LocalContext.current
+    val name = middleEllipsis(d.name, 24)
+    val text = when (d) {
+        is ChatDownload.Running -> stringResource(R.string.chat_download_running, name, d.percent)
+        // Before Android 10 the user picked the place, so only the name is known.
+        is ChatDownload.Done ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) stringResource(R.string.chat_download_done)
+            else stringResource(R.string.chat_download_done_picked, name)
+        is ChatDownload.Failed -> stringResource(when (d.error) {
+            DownloadError.NOT_ACCESSIBLE -> R.string.chat_download_missing
+            DownloadError.TOO_LARGE -> R.string.chat_download_too_large
+            DownloadError.IMAGE_TOO_LARGE -> R.string.chat_download_image_too_large
+            DownloadError.GATEWAY_OUTDATED -> R.string.chat_download_outdated
+            DownloadError.OTHER -> R.string.chat_download_failed
+        })
+    }
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().heightIn(min = 48.dp)
+            .clip(shape).background(ChatColors.composer).border(1.dp, ChatColors.composerLine, shape)
+            // Swallows taps: under the bar is the conversation, or the full-screen preview.
+            .pointerInput(Unit) { detectTapGestures {} }
+            .padding(start = 12.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (d is ChatDownload.Running) Box(Modifier.padding(end = 10.dp)) { Spinner(16) }
+        Text(
+            text, color = if (d is ChatDownload.Failed) ChatColors.amber else ChatColors.ink, fontSize = 14.sp, lineHeight = 20.sp,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        when (d) {
+            is ChatDownload.Running -> BarButton(R.string.main_cancel, onClick = actions::cancelDownload)
+            is ChatDownload.Done -> {
+                BarButton(R.string.chat_download_open) { openDownload(context, d.uri, d.name) }
+                BarButton(R.string.chat_close, ChatColors.ink2, actions::dismissDownload)
+            }
+            is ChatDownload.Failed -> BarButton(R.string.chat_close, ChatColors.ink2, actions::dismissDownload)
+        }
     }
 }

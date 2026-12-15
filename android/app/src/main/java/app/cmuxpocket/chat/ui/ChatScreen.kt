@@ -87,8 +87,10 @@ import app.cmuxpocket.chat.ChatRow
 import app.cmuxpocket.chat.ChatTool
 import app.cmuxpocket.chat.ChatToolState
 import app.cmuxpocket.chat.ChatUiState
+import app.cmuxpocket.chat.MediaStoreSink
 import app.cmuxpocket.chat.PROMPT_BODY_LINES
 import app.cmuxpocket.chat.finishedReplyKeys
+import app.cmuxpocket.chat.isImagePath
 import app.cmuxpocket.chat.promptAnswerable
 import app.cmuxpocket.chat.replyFooterKeys
 import app.cmuxpocket.chat.slashMatches
@@ -266,6 +268,26 @@ fun ChatScreen(
     var composerPx by remember { mutableIntStateOf(0) }
     LaunchedEffect(listState, scrollToBottomKey) { if (scrollToBottomKey != 0) listState.scrollToItem(0) }
 
+    val fileHooks = remember(actions, state.surfaceId) {
+        fun toast(message: Int) = android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        ChatFileHooks(
+            download = { path ->
+                // Android 8 and 9 have no MediaStore.Downloads: without a sink the download asks the activity for the
+                // "save as" picker, once it knows the file can be read and what it is called.
+                val sink = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) null
+                else MediaStoreSink(context.applicationContext.contentResolver)
+                if (!actions.download(path, sink)) toast(R.string.chat_download_busy)
+            },
+            preview = { path ->
+                if (isImagePath(path)) preview = ChatPreview.Image(path)
+                else scope.launch {
+                    val text = actions.readFile(path)?.toString(Charsets.UTF_8)
+                    if (text != null) preview = ChatPreview.Markdown(path, text) else toast(R.string.chat_download_missing)
+                }
+            },
+        )
+    }
+
     // Horizontal swipe on the message list switches tab; dragX is the finger-following offset in px.
     var dragX by remember { mutableFloatStateOf(0f) }
     var pastThreshold by remember { mutableStateOf(false) }
@@ -380,7 +402,9 @@ fun ChatScreen(
                         }
                         state.loading && state.rows.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Spinner(32) }
                         else -> {
-                            MessageList(state, actions, expanded, listState, { composerPx }) { preview = it }
+                            CompositionLocalProvider(LocalChatFileHooks provides fileHooks) {
+                                MessageList(state, actions, expanded, listState, { composerPx }) { preview = it }
+                            }
                             Box(Modifier.fillMaxWidth().height(12.dp).background(Brush.verticalGradient(listOf(ChatColors.bg, Color0))))
                         }
                     }
@@ -419,8 +443,16 @@ fun ChatScreen(
             Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -composerPx) },
         ) { actions.setDraft("/${it.name} ") }
         if (mcpOpen) ChatMcpSheet(state, actions) { mcpOpen = false }
-        ChatComposer(state, actions, Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }.navigationBarsPadding())
-        preview?.let { ChatPreviewOverlay(it, actions) { preview = null } }
+        // The download row counts as composer height, so the list, the "/" menu and the scroll button stay above it.
+        Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerPx = it.height }.navigationBarsPadding()) {
+            if (preview == null) DownloadBar(actions)
+            ChatComposer(state, actions)
+        }
+        preview?.let {
+            CompositionLocalProvider(LocalChatFileHooks provides fileHooks) { ChatPreviewOverlay(it, actions) { preview = null } }
+            // The overlay covers the composer: a download started from it reports on top.
+            DownloadBar(actions, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        }
     }
 }
 

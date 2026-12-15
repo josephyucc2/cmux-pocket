@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import app.cmuxpocket.chat.CreateDownloadDocument
+import app.cmuxpocket.chat.DocumentSink
 import app.cmuxpocket.chat.ui.ChatScreen
 import app.cmuxpocket.chat.ui.ModeSwitch
 
@@ -77,6 +79,11 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+    // Where a chat download goes on Android 8 and 9. Owned here, not by ChatScreen: that is composed anew when the
+    // layout turns or the tab changes, and the answer (with the document the picker already created) would be lost.
+    private val createDownloadDocument = registerForActivityResult(CreateDownloadDocument()) { uri ->
+        viewModel.chat.downloadPicked(uri?.let { DocumentSink(applicationContext.contentResolver, it) })
+    }
 
     /**
      * Applies the in-app dictionary choice to every resource lookup in this activity. The stored
@@ -153,6 +160,16 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
                 viewModel.activeSurface.collect { updatePictureInPictureParams() }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.chat.downloadPlaces.collect { place ->
+                    runCatching { createDownloadDocument.launch(place) }.onFailure {
+                        viewModel.chat.downloadPicked(null)
+                        Toast.makeText(this@MainActivity, R.string.chat_download_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
         lifecycle.addObserver(object : DefaultLifecycleObserver {

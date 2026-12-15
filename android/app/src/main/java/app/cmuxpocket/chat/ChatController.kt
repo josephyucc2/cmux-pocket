@@ -121,6 +121,8 @@ class ChatController(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Monotonic milliseconds; injectable so a test can let the answer grace window expire. */
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** False when the connected Gateway does not announce `file.download.v1`. */
+    downloadSupported: () -> Boolean = { true },
 ) : ChatActions {
     private val json = Json { ignoreUnknownKeys = true }
     private val surfaces = HashMap<String, SurfaceChat>()
@@ -136,6 +138,15 @@ class ChatController(
 
     private val _state = MutableStateFlow(ChatUiState())
     override val state: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    private val downloader = ChatDownloader(scope, callRpc, downloadSupported, io)
+    override val download: StateFlow<ChatDownload?> get() = downloader.state
+    override fun download(path: String, sink: DownloadSink?) = cur?.let { downloader.start(it, path, sink) } ?: false
+    /** Files the activity opens the "save as" picker for (Android 8 and 9); answered with [downloadPicked]. */
+    val downloadPlaces: Flow<DownloadPlace> get() = downloader.places
+    override fun downloadPicked(sink: DownloadSink?) = downloader.picked(sink)
+    override fun cancelDownload() = downloader.cancel()
+    override fun dismissDownload() = downloader.dismiss()
 
     init {
         scope.launch {

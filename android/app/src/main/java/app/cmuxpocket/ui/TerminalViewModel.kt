@@ -136,6 +136,11 @@ class TerminalViewModel : ViewModel() {
 
     private val _gatewayCapabilities = MutableStateFlow<Set<String>>(emptySet())
     val gatewayCapabilities: StateFlow<Set<String>> = _gatewayCapabilities.asStateFlow()
+    /**
+     * The connection ([connectionGeneration]) whose Gateway sent the list above: an old Gateway's empty list is an
+     * answer, the empty set before it is not. Every new socket or lost connection makes it unknown again at once.
+     */
+    private var capabilitiesGeneration = -1L
     val surfaceLaunchSupported: StateFlow<Boolean> = _gatewayCapabilities.map { "surface.launch.v1" in it }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     private val _needsMe = MutableStateFlow<app.cmuxpocket.needsme.NeedsMeState?>(null)
@@ -198,6 +203,8 @@ class TerminalViewModel : ViewModel() {
         callRpc = { method, params, timeout -> wsClient.callRpc(method, params, timeout) },
         updates = wsClient.chatUpdates,
         openStream = { uri -> attachmentReader(uri) },
+        // Not known yet (reconnecting, or disconnected) is not "outdated": the request itself then fails.
+        downloadSupported = { capabilitiesGeneration != connectionGeneration || "file.download.v1" in _gatewayCapabilities.value },
     )
 
     val update = app.cmuxpocket.update.UpdateManager(
@@ -720,6 +727,7 @@ class TerminalViewModel : ViewModel() {
                 val status = decodeHostStatus(statusJson)
                 // Host capabilities can change when cmux starts without reconnecting.
                 _gatewayCapabilities.value = status.capabilities.toSet()
+                capabilitiesGeneration = generation
                 _connectionReadiness.value = _connectionReadiness.value.copy(
                     hostStatus = status,
                 )
@@ -801,6 +809,7 @@ class TerminalViewModel : ViewModel() {
                     onCapabilities = { capabilities ->
                         if (generation == connectionGeneration) {
                             _gatewayCapabilities.value = capabilities
+                            capabilitiesGeneration = generation
                         }
                     },
                 )
@@ -1598,6 +1607,7 @@ class TerminalViewModel : ViewModel() {
         macBasis.clear()
         macBasisInvalidUntil.clear()
         _gatewayCapabilities.value = emptySet()
+        capabilitiesGeneration = -1
         _needsMe.value = null
         _phoneWidthStates.value = emptyMap()
     }
