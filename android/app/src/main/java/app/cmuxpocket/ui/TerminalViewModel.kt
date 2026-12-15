@@ -243,8 +243,11 @@ class TerminalViewModel : ViewModel() {
         }
         viewModelScope.launch {
             combine(_selectedSurfaceId, _workspaces) { sid, ws -> sid to findSurface(ws, sid) }.collect { (sid, surface) ->
-                if (sid != null && surface != null && sid !in chatModes.value) {
-                    chatModes.update { it + (sid to defaultChatMode(surface)) }
+                // Memoize only a true default. The Gateway lists surfaces before cmux's agent lifecycle is merged,
+                // so a first look can miss agent_kind; staying unmemoized lets a later update open chat, while an
+                // explicit setChatMode choice is memoized as before and keeps winning.
+                if (sid != null && surface != null && sid !in chatModes.value && defaultChatMode(surface)) {
+                    chatModes.update { it + (sid to true) }
                 }
             }
         }
@@ -1115,7 +1118,7 @@ class TerminalViewModel : ViewModel() {
                 val newWorkspaceKey = newSurf?.workspaceKey?.ifEmpty { targetKey } ?: targetKey
 
                 if (newSurfaceId != null) {
-                    // Before selecting: the init collector would otherwise seed chat mode = false.
+                    // Before selecting: Claude has not reported yet, so the init collector would leave the new tab on the terminal.
                     if (launchClaude) chatModes.update { it + (newSurfaceId to true) }
                     _selectedWorkspaceKey.value = newWorkspaceKey
                     _selectedSurfaceId.value = newSurfaceId

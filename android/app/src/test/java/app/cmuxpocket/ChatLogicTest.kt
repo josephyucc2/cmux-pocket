@@ -329,11 +329,16 @@ class ChatLogicTest {
     }
 
     @Test fun defaultChatModeOnlyForClaude() {
-        fun s(kind: String?, state: String?) = SurfaceInfo(id = "s", agentKind = kind, agentState = state)
+        fun s(kind: String?, state: String?, dead: Boolean = false) =
+            SurfaceInfo(id = "s", agentKind = kind, agentState = state, dead = dead)
         assertTrue(defaultChatMode(s("claude", "working")))
         assertTrue(defaultChatMode(s("claude", "idle")))
-        assertFalse(defaultChatMode(s("claude", null)))
+        // A lifecycle the Gateway has not merged yet still defaults to chat; only a dead agent does not.
+        assertTrue(defaultChatMode(s("claude", null)))
+        assertTrue(defaultChatMode(s("claude", "unrecognised")))
+        assertFalse(defaultChatMode(s("claude", "working", dead = true)))
         assertFalse(defaultChatMode(s("codex", "working")))
+        assertFalse(defaultChatMode(s(null, "working")))
     }
 
     @Test fun modelAliasAndModelSetResult() {

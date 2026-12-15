@@ -413,8 +413,9 @@ private fun sameText(a: ChatPrompt, b: ChatPrompt): Boolean =
 fun composeMessage(text: String, paths: List<String>): String =
     (listOfNotNull(text.trimEnd().takeIf { it.isNotBlank() }) + paths).joinToString("\n")
 
-fun defaultChatMode(surface: SurfaceInfo): Boolean = surface.agentKind == "claude" &&
-    surface.agentStatus() in setOf(SurfaceAgentStatus.WORKING, SurfaceAgentStatus.NEEDS_INPUT, SurfaceAgentStatus.IDLE)
+/** Claude surfaces open in chat; a state we cannot confirm still counts, a dead agent's does not. */
+fun defaultChatMode(surface: SurfaceInfo): Boolean =
+    surface.agentKind == "claude" && surface.agentStatus() != SurfaceAgentStatus.DEAD
 
 /** Gateway error code: the session's Shift+Tab cycle does not have the requested mode. */
 const val MODE_UNSUPPORTED = -32041
