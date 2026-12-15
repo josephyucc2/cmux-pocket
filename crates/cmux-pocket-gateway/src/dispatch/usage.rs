@@ -16,10 +16,11 @@ use crate::error::GatewayError;
 const RUN_TIMEOUT: Duration = Duration::from_secs(25);
 const FRESH_THROTTLE: Duration = Duration::from_secs(60);
 /// (alias, claude.json relative to HOME)
-const ACCOUNTS: [(&str, &str); 3] = [
+const ACCOUNTS: [(&str, &str); 4] = [
     ("main", ".claude.json"),
     ("b", ".claude-b/.claude.json"),
     ("c", ".claude-c/.claude.json"),
+    ("d", ".claude-d/.claude.json"),
 ];
 
 /// Shared by all clients: the commands to run and the last `--fresh` attempt.
