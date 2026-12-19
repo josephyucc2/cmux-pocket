@@ -98,6 +98,61 @@ test('pathAtCell: a full-width rule above does not become part of the path', () 
   assert.deepEqual(at(g, 1, 5), { path: '/Users/me/a.ts', line: 3, col: null });
 });
 
+test('scanPaths: rooted paths with single spaces between segments', () => {
+  const a = '/Users/me/Library/Application Support/cmux-pocket-chat/config.toml';
+  assert.deepEqual(paths('設定在 ' + a + ' 裡'), [a]);
+  assert.deepEqual(paths('看 /Users/a/My Docs/b.ts:12 吧'), ['/Users/a/My Docs/b.ts']);
+  assert.deepEqual(lines('/Users/a/My Docs/b.ts:12:3'), [['/Users/a/My Docs/b.ts', 12, 3]]);
+  assert.deepEqual(paths('~/My Notes/todo list.md'), ['~/My Notes/todo list.md']);
+  assert.deepEqual(paths('請看/Users/a/My Docs/b.ts'), ['/Users/a/My Docs/b.ts']);
+  const t = 'x /Users/a/My Docs/b.ts end';
+  const [h] = scanPaths(t);
+  assert.equal(t.slice(h.start, h.end), '/Users/a/My Docs/b.ts');
+  // two paths in one line stay two
+  assert.deepEqual(paths('/Users/a/b.ts /Users/c d/e.md'), ['/Users/a/b.ts', '/Users/c d/e.md']);
+});
+
+test('scanPaths: prose after / around a path is not swallowed', () => {
+  assert.deepEqual(paths('/Users/a/b.ts and then'), ['/Users/a/b.ts']);
+  assert.deepEqual(paths('/Users/a/b.ts and then c.md'), ['/Users/a/b.ts', 'c.md']);
+  assert.deepEqual(paths('/Users/a/b.ts, c.md'), ['/Users/a/b.ts', 'c.md']);
+  assert.deepEqual(paths('open /Users/a and read b.ts'), ['b.ts']);
+  assert.deepEqual(paths('run /loop 5m foo.md'), ['foo.md']);
+  assert.deepEqual(paths('/Users/a is the dir, see foo.ts'), ['foo.ts']);
+  assert.deepEqual(paths('/Users/a/dir (see b.ts)'), ['b.ts']);
+  assert.deepEqual(paths('/Users/a/one two three four.ts'), ['four.ts']); // too many words: no guess
+  assert.deepEqual(paths('cd src/My Docs/b.ts'), ['Docs/b.ts']); // relative paths keep splitting at spaces
+});
+
+test('scanPaths: () and （） inside a path, #L12 / #L12-L20 suffix', () => {
+  assert.deepEqual(paths('/Users/a/檔案（一）.md'), ['/Users/a/檔案（一）.md']);
+  assert.deepEqual(paths('see /Users/a/app(1)/b(copy).png now'), ['/Users/a/app(1)/b(copy).png']);
+  assert.deepEqual(paths('(/Users/a/b.ts)'), ['/Users/a/b.ts']);
+  assert.deepEqual(paths('（/Users/a/檔案（一）.md）'), ['/Users/a/檔案（一）.md']);
+  assert.deepEqual(paths('/Users/a/b.ts(12)'), ['/Users/a/b.ts']);
+  assert.deepEqual(paths('(a.ts)'), ['a.ts']);
+  assert.deepEqual(lines('/Users/a/b.ts#L12'), [['/Users/a/b.ts', 12, null]]);
+  assert.deepEqual(lines('src/a.ts#L12-L20 ok'), [['src/a.ts', 12, null]]);
+  const t = '去 /Users/a/b.ts#L12-L20。';
+  const [h] = scanPaths(t);
+  assert.equal(t.slice(h.start, h.end), '/Users/a/b.ts#L12-L20');
+});
+
+test('pathAtCell: spaces in a path, and a long file name wrapped without "/"', () => {
+  const sp = '/Users/me/Library/Application Support/cmux/config.toml';
+  const g = rows(['  → ' + sp + ' ok']);
+  assert.equal(at(g, 0, 10)?.path, sp);
+  assert.equal(at(g, 0, 40)?.path, sp);
+  const name = 'a-very-long-file-name-without-any-slash-' + 'x'.repeat(40);
+  const first = '  ' + name.slice(0, 78), rest = name.slice(78) + '.ts';
+  const g2 = rows(['see', first, rest, 'next']);
+  assert.equal(at(g2, 2, 3)?.path, name + '.ts');
+  assert.equal(at(g2, 1, 5)?.path, name + '.ts');
+  // a short word at the end of a full row does not join the next row
+  const g3 = rows(['y'.repeat(70) + ' implement', 'ation.ts']);
+  assert.equal(at(g3, 1, 2)?.path, 'ation.ts');
+});
+
 test('kindOf / mimeOf / formatSize', () => {
   const k = (n) => kindOf(n);
   assert.deepEqual(['a.PNG', 'a.svg', 'a.ico', 'a.bmp'].map(k), ['image', 'image', 'image', 'image']);

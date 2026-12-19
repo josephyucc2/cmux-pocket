@@ -161,7 +161,7 @@ function cachedFilePaths(text, maxImages, maxDocs) {
  * files and names without an extension ("feat/chat-tab" is a branch).
  */
 export function downloadablePath(raw) {
-  const t = raw.trim().replace(LINE_SUFFIX, '').replace(/\.+$/, '');
+  const t = raw.trim().replace(HASH_LINE, '').replace(LINE_SUFFIX, '').replace(/\.+$/, '');
   if (!t || t.endsWith('/') || '-@'.includes(t[0]) || /[*:<>|"`$={}\n]/.test(t)) return null;
   // Spaces only inside a rooted path: "/Users/me/My File.zip" yes, "cd a/b.sh" and "/loop 5m" no.
   if (/\s/.test(t) && !ROOTED_DIR.test(t)) return null;
@@ -181,7 +181,13 @@ const DOTLESS = /^(Makefile|Dockerfile|Gemfile|Rakefile|Procfile|Jenkinsfile|Vag
 const FRAMEWORK_JS = /^(node|next|nuxt|vue|react|express|three|d3|chart|p5|pixi|ember|angular|socket|alpine|nest|deno|bun)\.js$/i;
 const HOST_DIR = /^[a-z0-9-]+\.(com|org|net|io|dev|app|ai|co|tw|cn|jp)$/i;
 const CJK_RUN = /^[\u{3400}-\u{9fff}\u{3040}-\u{30ff}]+/u;
-const LINE_AFTER = /^:(\d+)(?::(\d+))?/;
+const LINE_AFTER = /^(?::(\d+)(?::(\d+))?|#L(\d+)(?:-L?\d+)?)/;
+const HASH_LINE = /#L\d+(?:-L?\d+)?$/;
+// Like TOKEN_RE, but () and （） stay inside: "/Users/a/檔案（一）.md".
+const PTOKEN_RE = /[^\s,，。、；;:：「」"'`<>|\[\]！？!?{}《》【】“”‘’]+/g;
+// Words that end a directory name containing spaces ("/Users/a/b.ts and then ..." is not one path).
+const PROSE_WORD = /^(and|or|the|is|are|was|to|in|of|then|see|at|for|with|a|an|on|it|as|by|from|but|if|not|also|here|there)$/i;
+const MAX_SPACED_WORDS = 6;
 
 // One whitespace/punctuation-delimited token -> {from, to} (offsets inside the token) of its path, or null.
 function pathInToken(tok) {
@@ -230,15 +236,52 @@ export function scanPaths(text) {
   const out = [];
   if (!text || !/[./]/.test(text)) return out;
   const clean = text.replace(URL_RE, blank);
-  for (const m of clean.matchAll(TOKEN_RE)) {
-    const r = pathInToken(m[0]);
-    if (!r) continue;
-    const start = m.index + r.from;
-    const end = m.index + r.to;
+  const push = (tok, at) => {
+    const r = pathInToken(tok.replace(HASH_LINE, ''));
+    if (!r) return false;
+    const start = at + r.from;
+    const end = at + r.to;
     const hit = { start, end, path: text.slice(start, end), line: null, col: null };
     const suffix = LINE_AFTER.exec(clean.slice(end));
-    if (suffix) { hit.line = +suffix[1]; hit.col = suffix[2] ? +suffix[2] : null; hit.end = end + suffix[0].length; }
+    if (suffix) { hit.line = +(suffix[1] ?? suffix[3]); hit.col = suffix[2] ? +suffix[2] : null; hit.end = end + suffix[0].length; }
     out.push(hit);
+    return true;
+  };
+  const toks = [...clean.matchAll(PTOKEN_RE)];
+  for (let i = 0; i < toks.length; i++) {
+    const m = toks[i];
+    const tok = m[0];
+    if (!/[()（）]/.test(tok)) {
+      if (push(tok, m.index)) continue;
+    } else {
+      // Brackets belong to the path only when it has a folder; "(see a.ts)" and "a.ts(12)" are prose around it.
+      let from = 0, to = tok.length;
+      while (/[(（]/.test(tok[from] ?? '')) from++;
+      for (;;) {
+        const s = tok.slice(from, to), c = s[s.length - 1];
+        if (c === '.' || ((c === ')' || c === '）') && (s.match(/[)）]/g) || []).length > (s.match(/[(（]/g) || []).length)) to--;
+        else break;
+      }
+      if (tok.includes('/') && push(tok.slice(from, to), m.index + from)) continue;
+      let any = false;
+      for (const sub of tok.matchAll(TOKEN_RE)) any = push(sub[0], m.index + sub.index) || any;
+      if (any) continue;
+    }
+    // "/Users/me/Library/Application Support/x/config.toml": a rooted path may hold single spaces between words.
+    if (!ROOTED_DIR.test(tok.replace(CJK_PREFIX, ''))) continue;
+    let prev = m;
+    for (let j = i + 1; j < toks.length && j <= i + MAX_SPACED_WORDS; j++) {
+      const n = toks[j];
+      if (n.index !== prev.index + prev[0].length + 1 || clean[prev.index + prev[0].length] !== ' ' || PROSE_WORD.test(n[0]) || /^[(（]/.test(n[0])) break;
+      prev = n;
+      const joined = clean.slice(m.index, n.index + n[0].length);
+      const r = pathInToken(joined.replace(HASH_LINE, ''));
+      if (r && r.to > tok.length && joined.slice(r.from, r.to).split('/').every((seg) => seg.split(' ').length <= 2)) {
+        push(joined, m.index);
+        i = j;
+        break;
+      }
+    }
   }
   return out;
 }
@@ -258,7 +301,8 @@ export function pathAtCell(rows, line, col, columns = rows[line] ? rows[line].le
     if (c < 0 || row[c].ch === ' ' || row[c].ch === '') return false;
     let w = '';
     for (let i = c; i >= 0 && row[i].ch !== ' '; i--) w = row[i].ch + w;
-    return w.includes('/');
+    // A word that fills (nearly) the whole row is a long file name cut in the middle, even without a "/".
+    return w.includes('/') || (w.length >= columns - 8 && /^[\w.\-@+~%()（）\p{Script=Han}]+$/u.test(w) && /[A-Za-z0-9]/.test(w));
   };
   let first = line, last = line;
   while (first > 0 && line - first < 6 && filled(first - 1)) first--;

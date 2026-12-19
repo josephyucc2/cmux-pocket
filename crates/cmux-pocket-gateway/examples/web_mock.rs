@@ -308,8 +308,8 @@ fn seed_latest(t: &mut Transcript, project: &Path) {
     t.assistant(vec![tool("toolu_prev1", "Read", json!({"file_path": project.join("src/preview-sample.ts")}))]);
     t.result("toolu_prev1", &format!("// preview sample\nconfig: {p}/data/config.json"), false);
     t.assistant(vec![tool("toolu_prev2", "Bash", json!({"description":"看 log 大小","command": format!("ls -l {p}/logs/big.log")}))]);
-    t.result("toolu_prev2", &format!("-rw-r--r--  1 me  staff  1500000 Dec 19 10:00 {p}/logs/big.log"), false);
-    t.assistant(vec![text(&format!("檔案都整理好了：\n\n- 程式：{p}/src/preview-sample.ts:12:5\n- 文件：{p}/docs/notes.md\n- 設計：{p}/docs/設計文件-關卡.md\n- 設定：請打開{p}/data/config.json。\n- 圖片：{p}/assets/pixel.png\n- SVG：{p}/assets/evil.svg\n- 影片：{p}/media/clip.webm\n- 影片 mp4：{p}/media/clip.mp4\n- 音訊：{p}/media/tone.mp3\n- 大 log：{p}/logs/big.log\n- 二進位：{p}/bin/blob.bin\n- 不存在：{p}/docs/missing-file.txt\n\n相對路徑也可以：`src/preview-sample.ts:12`，或直接寫 docs/notes.md 也行。\n\n不是路徑：https://example.com/a/b.html 、/clear 、feat/chat-tab 。"))]);
+    t.result("toolu_prev2", &format!("-rw-r--r--  1 me  staff  1500000 Dec 19 10:00 {p}/logs/big.log\n{p}/docs/My Docs/spaced name.md"), false);
+    t.assistant(vec![text(&format!("檔案都整理好了：\n\n- 程式：{p}/src/preview-sample.ts:12:5\n- 文件：{p}/docs/notes.md\n- 設計：{p}/docs/設計文件-關卡.md\n- 設定：請打開{p}/data/config.json。\n- 圖片：{p}/assets/pixel.png\n- SVG：{p}/assets/evil.svg\n- 影片：{p}/media/clip.webm\n- 影片 mp4：{p}/media/clip.mp4\n- 音訊：{p}/media/tone.mp3\n- 大 log：{p}/logs/big.log\n- 二進位：{p}/bin/blob.bin\n- 有空格：{p}/docs/My Docs/spaced name.md and then 還有 {p}/docs/Application Support/app/config.toml#L1。\n- 太大：{p}/media/huge.mp4\n- 不存在：{p}/docs/missing-file.txt\n\n相對路徑也可以：`src/preview-sample.ts:12`，或直接寫 docs/notes.md 也行。\n\n不是路徑：https://example.com/a/b.html 、/clear 、feat/chat-tab 。"))]);
 }
 
 const ANDROID_UUID: &str = "22222222-3333-4444-8555-666666666666";
@@ -417,6 +417,12 @@ async fn setup_claude(backend: &MockCmuxBackend, tmp: &Path) -> (String, PathBuf
     w("media/tone.mp3", include_bytes!("../../../web/tests/fixtures/sample.mp3"));
     w("bin/blob.bin", &(0..1024).map(|i| (i % 256) as u8).collect::<Vec<u8>>());
     w("docs/設計文件-關卡.md", "# 關卡設計文件\n\n這是中文檔名的測試。\n".as_bytes());
+    // Paths with spaces, and a sparse 101 MB file (over the gateway's 100 MB limit: "too large", 下載 disabled).
+    std::fs::create_dir_all(project.join("docs/My Docs")).unwrap();
+    std::fs::create_dir_all(project.join("docs/Application Support/app")).unwrap();
+    w("docs/My Docs/spaced name.md", "# 有空格的檔名\n".as_bytes());
+    w("docs/Application Support/app/config.toml", b"name = \"spaced\"\n");
+    std::fs::File::create(project.join("media/huge.mp4")).unwrap().set_len(101 << 20).unwrap();
     w("docs/wrap/this-is-a-deliberately-long-directory-name/another-long-segment-name/wrapped-sample.txt", b"wrapped path ok\n");
 
     let cfg = tmp.join("claude");

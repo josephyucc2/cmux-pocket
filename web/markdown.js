@@ -61,7 +61,7 @@ function fileLink(doc, path, line) {
   return a;
 }
 // "src/a.ts:12:5" -> 12
-const lineOf = (raw) => { const m = /:(\d+)(?::\d+)?\s*$/.exec(raw); return m ? +m[1] : null; };
+const lineOf = (raw) => { const m = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)\s*$/.exec(raw); return m ? +(m[1] ?? m[2]) : null; };
 
 // Text with the paths that scan() finds turned into file links (a.file-link[data-path][data-line]).
 function appendLinked(doc, parent, text, scan) {

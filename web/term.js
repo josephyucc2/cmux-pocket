@@ -180,13 +180,24 @@ export class TerminalView {
     const line = (ev) => { const p = this.cellAt(ev.clientX, ev.clientY); return { line: this.engine.scrollback.length - this.scrollOffset + p.row, col: p.col }; };
     cv.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
-      if (ev.ctrlKey && this.onPathClick) {
-        const hit = this.pathAt(line(ev));
-        if (hit) { ev.preventDefault(); this.onPathClick(hit); return; }
-      }
+      if (ev.ctrlKey && this.onPathClick && this.pathAt(line(ev))) return; // handled by mousedown below
       this.clearSelection();
       this._anchor = line(ev);
       cv.setPointerCapture?.(ev.pointerId);
+    });
+    // mousedown's default (a text selection) is cancelled here; the preview opens on mouseup, because changing the page
+    // under the pointer while the button is down makes the browser select the new header text.
+    let ctrlHit = null;
+    cv.addEventListener("mousedown", (ev) => {
+      ctrlHit = null;
+      if (ev.button !== 0 || !ev.ctrlKey || !this.onPathClick) return;
+      ctrlHit = this.pathAt(line(ev));
+      if (ctrlHit) ev.preventDefault();
+    });
+    cv.addEventListener("mouseup", (ev) => {
+      const hit = ctrlHit;
+      ctrlHit = null;
+      if (hit && ev.button === 0) this.onPathClick(hit);
     });
     cv.addEventListener("pointermove", (ev) => {
       if (!this._anchor) return;

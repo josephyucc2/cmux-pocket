@@ -496,7 +496,7 @@ function applyZoom(z) {
   placeKbd();
 }
 document.addEventListener('keydown', (ev) => {
-  if (!ev.ctrlKey || ev.altKey || ev.metaKey || !state.selected || state.view === 'chat' || document.querySelector('dialog[open]')) return;
+  if (!ev.ctrlKey || ev.altKey || ev.metaKey || !state.selected || state.view === 'chat' || document.querySelector('dialog[open]') || preview.isOpen()) return;
   if ($('main').classList.contains('hidden')) return;
   if (ev.key === '=' || ev.key === '+') applyZoom(zoomStep(view.fontSize, 1));
   else if (ev.key === '-' && !ev.shiftKey) applyZoom(zoomStep(view.fontSize, -1));

@@ -224,6 +224,8 @@ try {
   const links = await js("(() => { const p = [...document.querySelectorAll('#chat-list a.file-link')].map(a => [a.dataset.path, a.dataset.line || null, a.textContent]); const u = [...document.querySelectorAll('#chat-list .row.user a.file-link')].map(a => a.dataset.path); const t = [...document.querySelectorAll('#chat-list details.tool a.file-link')].map(a => a.dataset.path); return {p, u, t}; })()");
   const has = (end, line) => links.p.some(([p, l]) => p.endsWith(end) && (line === undefined || l === String(line)));
   check("plain-text paths in assistant text are links (:line, CJK, glued CJK, relative)", has("/src/preview-sample.ts", 12) && has("/docs/設計文件-關卡.md") && has("/data/config.json") && has("/logs/big.log") && has("/media/clip.webm") && links.p.some(([p, l, t]) => p === "src/preview-sample.ts" && l === "12") && links.p.some(([p]) => p === "docs/notes.md") && links.p.some(([p, , t]) => p.endsWith("/src/preview-sample.ts") && t.endsWith(":12:5")), links.p.slice(-20));
+  const spMd = project + "/docs/My Docs/spaced name.md", spToml = project + "/docs/Application Support/app/config.toml";
+  check("paths with spaces link as one path in chat text and tool cards; prose after them is not swallowed", links.p.some(([p, , t]) => p === spMd && t === spMd) && links.p.some(([p, l, t]) => p === spToml && l === "1" && t.endsWith("/config.toml#L1")) && links.t.includes(spMd) && !links.p.some(([p]) => /and then|還有/.test(p)), links.p.filter(([p]) => /Docs|Support|then/.test(p)));
   check("URLs, /clear and feat/chat-tab are not links", !links.p.some(([p]) => /example\.com|^\/clear$|feat\/chat-tab/.test(p)));
   check("paths in the user bubble and in tool card input + output are links", links.u.some((p) => p.endsWith("/docs/notes.md")) && links.u.some((p) => p.endsWith("/src/preview-sample.ts")) && links.t.some((p) => p.endsWith("/data/config.json")) && links.t.some((p) => p.endsWith("/logs/big.log")), links);
 
@@ -317,11 +319,30 @@ try {
   await shot("36-preview-video");
   await closeEsc();
   await clickLink("/media/clip.mp4");
+  const mp4Reads = (await readsOf("clip.mp4")).length;
   check("mp4 video loads (video/mp4 blob)", await until("(() => { const v = document.querySelector('#pv-body video'); return v && v.src.startsWith('blob:') && (v.readyState >= 1 || v.duration > 0); })()", 15000), await js("(() => { const v = document.querySelector('#pv-body video'); return v && [v.readyState, v.duration, v.error && v.error.code]; })()"));
   await closeEsc();
   await clickLink("/media/tone.mp3");
   check("mp3 audio: <audio controls> from blob, has duration", await until("(() => { const a = document.querySelector('#pv-body audio'); return a && a.src.startsWith('blob:') && a.controls && (a.readyState >= 1 || a.duration > 0); })()", 15000), await js("(() => { const a = document.querySelector('#pv-body audio'); return a && [a.readyState, a.duration, a.error && a.error.code]; })()"));
   await shot("37-preview-audio");
+  await closeEsc();
+  // 下載 while a video is still loading: disabled, no second fetch, no download; enabled once loaded
+  await js("window.__downloads.length = 0; true");
+  const offWhileLoading = await js("(() => { const a = " + linkSel("/media/clip.mp4") + "; a.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); const b = document.getElementById('pv-download'); const off = b.disabled; b.click(); return off; })()");
+  check("下載 is disabled while a video loads and clicking it starts nothing", offWhileLoading === true);
+  check("after the load 下載 is enabled again", await until("!!document.querySelector('#pv-body video') && !document.getElementById('pv-download').disabled", 15000));
+  await sleep(300);
+  check("loading + early 下載 click = one fetch, no download", (await readsOf("clip.mp4")).length === 2 * mp4Reads && (await js("window.__downloads.length")) === 0, [mp4Reads, await readsOf("clip.mp4"), await js("window.__downloads")]);
+  await closeEsc();
+  // a file over the gateway limit: error text, 下載 disabled
+  await clickLink("/media/huge.mp4");
+  check("too-large file: error shown, 下載 disabled", await until(pvOpen + " && !!document.querySelector('#pv-body .pv-note') && document.querySelector('#pv-body .pv-note').textContent.includes('太大') && document.getElementById('pv-download').disabled"), await pvText("pv-body"));
+  await shot("40-preview-too-large");
+  await closeEsc();
+  // a path with spaces opens as one file
+  await clickLink("/docs/My Docs/spaced name.md");
+  check("path with spaces opens the right file", await until(pvOpen + " && document.getElementById('pv-name').textContent==='spaced name.md' && !!document.querySelector('#pv-body .pv-md h1') && document.querySelector('#pv-body .pv-md h1').textContent==='有空格的檔名'"), await pvText("pv-name"));
+  await shot("41-preview-spaced-path");
   await closeEsc();
   // closing while a video loads cancels it: no blob URL is created afterwards
   await clickLink("/media/clip.webm");
@@ -413,7 +434,12 @@ try {
   const rel = await findCell("src/preview-sample.ts");
   await ctrlClick(await cell(rel.row, rel.col + 6));
   check("Ctrl+click on a cwd-relative path (:12) opens the preview at line 12", await until(pvOpen + " && !!document.querySelector('#pv-body .pv-hl[data-line=\"12\"]') && document.getElementById('pv-name').textContent==='preview-sample.ts'", 10000));
+  check("Ctrl+click leaves no text selected (header size text)", (await js("String(getSelection())")) === "", await js("String(getSelection())"));
   await shot("39-terminal-ctrl-click");
+  const fs0 = await js("__pocket.view.fontSize");
+  await key("=", "Equal", 187, 2);
+  await key("-", "Minus", 189, 2);
+  check("Ctrl+= / Ctrl+- with the preview open do not zoom the terminal behind it", (await js("__pocket.view.fontSize")) === fs0 && await js(pvOpen), [fs0, await js("__pocket.view.fontSize")]);
   await closeEsc();
   // the long path wraps at column 80: both rows open the same file
   const wrapA = await findCell("→ /");

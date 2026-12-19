@@ -46,6 +46,8 @@ export function prettyJson(text) {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return null; }
 }
 export const lineCount = (t) => (t.match(/\n/g) || []).length + (t.length && !t.endsWith('\n') ? 1 : 0) || 1;
+/** Errors that a retry cannot fix: 下載 stays disabled after them. */
+export const isFatalError = (e) => /too large|not accessible|not found/.test(String((e && e.message) || e || ''));
 /** Gateway / transport error -> a sentence for the panel. */
 export function errorText(e) {
   const m = String((e && e.message) || e || '');
@@ -108,13 +110,15 @@ export function createPreview({ rpc, toast }) {
     $('pv-banner').classList.add('hidden');
     $('pv-raw').classList.add('hidden');
     $('pv-load').classList.add('hidden');
-    $('pv-download').disabled = false;
+    // Off while loading: 下載 reuses the finished load instead of starting a second fetch.
+    $('pv-download').disabled = true;
     $('pv-download').textContent = '下載';
     root.classList.remove('hidden');
     panel.focus();
     if (!sid) { note('這個分頁不能預覽檔案'); return c; }
     note('載入中…');
-    load(c).catch((e) => { if (!stale(c) && e.message !== 'cancelled') note(errorText(e)); });
+    load(c).then(() => { c.loaded = true; }, (e) => { if (!stale(c) && e.message !== 'cancelled') { note(errorText(e)); c.loaded = !isFatalError(e); } })
+      .finally(() => { if (!stale(c) && !c.downloading) $('pv-download').disabled = !c.loaded; });
     return c;
   }
 
