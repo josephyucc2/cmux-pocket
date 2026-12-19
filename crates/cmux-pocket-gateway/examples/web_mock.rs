@@ -1,12 +1,15 @@
 //! Dev-only harness for the web client: the real gateway over a mock cmux backend.
 //! Run: cargo run -p cmux-pocket-gateway --example web_mock   (never talks to the real cmux)
 
-use cmux_pocket_cmux::{CmuxBackend, MockCmuxBackend};
+use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, MockCmuxBackend, SurfaceAgentLifecycle};
 use cmux_pocket_gateway::CmuxGateway;
+use base64::Engine;
+use cmux_pocket_protocol::workspace::agent_lifecycle;
 use cmux_pocket_protocol::{display_cell_width, RenderGridFrame};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn spans(rows: &[(usize, usize, &str)]) -> Vec<Value> {
     rows.iter()
@@ -73,6 +76,299 @@ fn alternate_frame() -> RenderGridFrame {
     .expect("alternate frame")
 }
 
+// ---- fake Claude session: a transcript the real chat code reads, plus a scripted "Claude" ----
+
+const CLAUDE_UUID: &str = "11111111-2222-4333-8444-555555555555";
+const SESSION_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+/// 1x1 PNG.
+const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+fn iso(secs: u64) -> String {
+    // Howard Hinnant's civil-from-days.
+    let (days, rem) = (secs / 86400, secs % 86400);
+    let z = days + 719468;
+    let (era, doe) = (z / 146097, z % 146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + (m <= 2) as u64;
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+struct Transcript {
+    path: PathBuf,
+    clock: u64,
+}
+
+impl Transcript {
+    fn add(&mut self, mut line: Value) {
+        use std::io::Write;
+        self.clock += 20;
+        line["uuid"] = json!(uuid::Uuid::new_v4().to_string());
+        line["timestamp"] = json!(iso(self.clock));
+        line["sessionId"] = json!(SESSION_ID);
+        line["isSidechain"] = json!(false);
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).expect("transcript");
+        writeln!(f, "{line}").expect("write transcript");
+    }
+
+    fn user(&mut self, text: &str) {
+        self.add(json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":text}}));
+    }
+
+    fn assistant(&mut self, blocks: Vec<Value>) {
+        self.add(json!({"type":"assistant","effort":"high","message":{"role":"assistant","model":"claude-opus-5-5","content":blocks}}));
+    }
+
+    fn result(&mut self, tool_id: &str, text: &str, is_error: bool) {
+        self.add(json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":tool_id,"content":text,"is_error":is_error}]}}));
+    }
+}
+
+fn thinking(t: &str) -> Value {
+    json!({"type":"thinking","thinking":t,"signature":"mock"})
+}
+fn text(t: &str) -> Value {
+    json!({"type":"text","text":t})
+}
+fn tool(id: &str, name: &str, input: Value) -> Value {
+    json!({"type":"tool_use","id":id,"name":name,"input":input})
+}
+
+fn idle_screen(hint: &str) -> String {
+    let rule = "─".repeat(80);
+    format!("● 準備好了，請說明下一步。\n\n{rule}\n❯ \n{rule}\n  {hint}")
+}
+
+fn permission_screen(project: &Path) -> String {
+    format!(
+        "{}\n Bash command\n\n   rm -rf build/sprite-cache\n   刪除暫存的 sprite 快取\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for rm commands in\n      {}\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel · Tab to amend",
+        "─".repeat(140), // wider than the longest line, or menu.rs finds no top border
+        project.display()
+    )
+}
+
+const RICH_REPLY: &str = r##"## 關卡編輯器 v2 規劃
+
+我把 `docs/level-design.md` 讀完了，重點如下：
+
+- 地圖資料
+  - 每個關卡是一份 JSON，含 tilemap、敵人出生點、檢查點
+  - Boss 房獨立成一張圖，貼圖放在 `assets/boss.png`
+- 編輯流程
+  1. 載入 sprite atlas
+  2. 拖曳圖塊到格子上
+     1. 按住 Shift 可以連續刷
+     2. 按 Ctrl+Z 復原
+  3. 儲存並回寫 atlas 索引
+
+### 範例程式
+
+```ts
+export interface BossPhase {
+  hpThreshold: number; // 血量低於此百分比時進入下一階段
+  pattern: 'sweep' | 'summon' | 'rage';
+}
+
+export function nextPhase(hp: number, phases: BossPhase[]): BossPhase | undefined {
+  return phases.find((p) => hp <= p.hpThreshold);
+}
+```
+
+### 比較
+
+| 方案 | 優點 | 缺點 |
+| --- | --- | --- |
+| 單一大圖集 | draw call 最少 | 載入較慢 |
+| 每關一張圖集 | 載入快 | 切關有閃爍 |
+
+參考文件：https://docs.example.com/level-editor （範例網址）。
+"##;
+
+const HOSTILE_REPLY: &str = r##"這則訊息是安全測試，請不要被嚇到。下面是刻意放進來的惡意字串，網頁客戶端必須把它們當成純文字顯示，不能執行：
+
+<script>alert(1)</script>
+
+<img src=x onerror=alert(1)>
+
+[點我](javascript:alert(1))
+
+如果你看到了彈出視窗，代表客戶端有 XSS 漏洞；只看到原始文字就是正常的。"##;
+
+fn seed_history(t: &mut Transcript, project: &Path) {
+    let asks = ["幫我加一個 Boss 血條 UI", "sprite atlas 打包後少了一張圖", "關卡存檔格式要不要加版本號", "檢查點重生位置偏了", "想做一個圖塊刷子工具", "撞擊判定在斜坡上會卡住", "把關卡編輯器的快捷鍵整理一下", "Boss 第二階段的彈幕太密了"];
+    let answers = ["已經在 `src/LevelEditor.ts` 加上血條元件，血量變化會平滑補間", "原因是 atlas 設定的最大尺寸太小，調成 2048 後就完整了", "建議加上 `version` 欄位，讀檔時依版本做遷移", "重生點改成取最近檢查點的 tile 中心，不再用玩家座標", "刷子工具支援 1x1 到 5x5，Shift 連續刷", "斜坡改用 one-way 平台的判定，不再取整數格", "快捷鍵已整理成表格放進文件", "彈幕間隔從 0.1 秒調到 0.25 秒"];
+    for i in 0..45 {
+        t.user(&format!("{}（第 {} 輪）", asks[i % 8], i + 1));
+        let mut blocks = vec![thinking(&format!("第 {} 輪：先確認現有程式再決定怎麼改。", i + 1))];
+        if i % 4 == 0 {
+            let id = format!("toolu_hist{i}");
+            blocks.push(tool(&id, "Read", json!({"file_path": project.join("src/LevelEditor.ts")})));
+            t.assistant(blocks);
+            t.result(&id, "export class LevelEditor {\n  load(path: string) {}\n  save() {}\n}", false);
+            blocks = vec![];
+        }
+        blocks.push(text(&format!("{}。第 {} 輪的重點：\n\n- 改動集中在編輯器模組\n- 已用 `npm test` 驗證", answers[i % 8], i + 1)));
+        t.assistant(blocks);
+    }
+}
+
+fn seed_latest(t: &mut Transcript, project: &Path) {
+    let doc = project.join("docs/level-design.md");
+    t.user("請讀 docs/level-design.md，然後幫我把 Boss 房的圖集打包起來並修正型別錯誤");
+    t.assistant(vec![
+        thinking("使用者要我先讀設計文件。接著要打包 Boss 房的圖集，所以得先看 atlas 腳本有沒有現成的指令。\n\n打包完再跑型別檢查，若失敗就修。"),
+        tool("toolu_read1", "Read", json!({"file_path": doc})),
+    ]);
+    t.result("toolu_read1", "# 關卡設計\n\n## Boss 房\n- 三個階段\n- 貼圖：assets/boss.png\n\n## 圖集\n每關一張圖集，最大 2048。", false);
+    t.assistant(vec![
+        text("文件讀完了，開始打包圖集。"),
+        tool("toolu_bash1", "Bash", json!({"description":"打包 Boss 房的 sprite atlas","command":"npm run atlas -- --room boss"})),
+    ]);
+    t.result("toolu_bash1", "> atlas --room boss\n讀取 12 張貼圖\n合併為 boss-room.png (1024x1024)\n輸出 boss-room.json\n完成，共耗時 0.8s", false);
+    t.assistant(vec![tool("toolu_edit1", "Edit", json!({
+        "file_path": project.join("src/LevelEditor.ts"),
+        "old_string": "  load(path: string) {}",
+        "new_string": "  load(path: string): LevelData {\n    return JSON.parse(readFileSync(path, 'utf8'));\n  }"
+    }))]);
+    t.result("toolu_edit1", "The file src/LevelEditor.ts has been updated.", false);
+    t.assistant(vec![tool("toolu_bash2", "Bash", json!({"description":"型別檢查","command":"npm run typecheck"}))]);
+    t.result("toolu_bash2", "Exit code 2\nsrc/LevelEditor.ts(3,12): error TS2304: Cannot find name 'readFileSync'.", true);
+    t.assistant(vec![text(RICH_REPLY)]);
+    t.add(json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":[
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64}},
+        {"type":"text","text":"[Image #1] 這是 Boss 目前的貼圖，幫我看看尺寸對不對"}]}}));
+    t.assistant(vec![text("貼圖是 1x1 的佔位圖，正式版要換成 256x256。")]);
+    t.user("再做一個 XSS 安全測試，用純文字回我");
+    t.assistant(vec![text(HOSTILE_REPLY)]);
+}
+
+/// Builds the project dir, the Claude config dir and the Claude surface; returns the surface id.
+async fn setup_claude(backend: &MockCmuxBackend, tmp: &Path) -> (String, PathBuf, PathBuf) {
+    let project = tmp.join("project");
+    for d in ["docs", "assets", "src"] {
+        std::fs::create_dir_all(project.join(d)).expect("project dir");
+    }
+    std::fs::write(project.join("docs/level-design.md"), "# 關卡設計\n\n## Boss 房\n\n- 三個階段：掃擊、召喚、狂暴\n- 貼圖：`assets/boss.png`\n\n## 圖集\n\n每關一張圖集，最大 2048x2048。\n").unwrap();
+    std::fs::write(project.join("assets/boss.png"), base64::engine::general_purpose::STANDARD.decode(PNG_B64).unwrap()).unwrap();
+    std::fs::write(project.join("src/LevelEditor.ts"), "export class LevelEditor {\n  load(path: string) {}\n  save() {}\n}\n").unwrap();
+
+    let cfg = tmp.join("claude");
+    std::fs::create_dir_all(cfg.join("projects/-mock-project")).unwrap();
+    std::fs::create_dir_all(cfg.join("commands")).unwrap();
+    std::fs::write(cfg.join("settings.json"), r#"{"model":"opus[1m]"}"#).unwrap();
+    std::fs::write(cfg.join("commands/deploy-test.md"), "---\ndescription: 部署到測試環境\n---\n把目前的建置部署到測試環境。\n").unwrap();
+    let path = cfg.join(format!("projects/-mock-project/{SESSION_ID}.jsonl"));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let mut t = Transcript { path: path.clone(), clock: now - 4 * 3600 };
+    seed_history(&mut t, &project);
+    seed_latest(&mut t, &project);
+
+    let surface = backend
+        .create_surface("ws-main", Some("Claude 關卡編輯器"), Some("terminal"), project.to_str(), None)
+        .await
+        .expect("claude surface");
+    backend.set_surface_uuid(&surface.id, CLAUDE_UUID);
+    set_life(backend, agent_lifecycle::IDLE);
+    backend.set_claude_session(CLAUDE_UUID, Some(ClaudeSession {
+        session_id: SESSION_ID.into(),
+        transcript_path: path.to_string_lossy().into(),
+        cwd: project.to_str().map(String::from),
+        launch_working_directory: project.to_str().map(String::from),
+    }));
+    // Starts in accept_edits; each Shift+Tab shows the next screen.
+    let hints = ["⏸ plan mode on", "⏵⏵ auto mode on", "⏸ manual mode on", "⏵⏵ accept edits on"];
+    backend.set_shift_tab_screens(hints.iter().map(|h| idle_screen(&format!("{h} (shift+tab to cycle)"))).collect());
+    backend.set_screen_text(&surface.id, &idle_screen("⏵⏵ accept edits on (shift+tab to cycle)"));
+    (surface.id, project, path)
+}
+
+fn set_life(backend: &MockCmuxBackend, state: &'static str) {
+    backend.set_agent_lifecycles(vec![SurfaceAgentLifecycle {
+        surface_uuid: CLAUDE_UUID.into(),
+        state,
+        agent_kind: Some("claude".into()),
+        session_id: Some(SESSION_ID.into()),
+    }]);
+}
+
+enum Phase {
+    Idle,
+    /// Replies at the deadline; the draft is what was typed.
+    Working(Instant, String),
+    /// Waiting for a digit; holds the screen to restore.
+    Menu(String),
+}
+
+/// Reacts to what the gateway types into the Claude surface. The tree poller picks up lifecycle
+/// changes within its 2 s (10 s when nothing is watched) interval, so agent_state lags by that.
+async fn fake_claude(backend: Arc<MockCmuxBackend>, surface: String, project: PathBuf, path: PathBuf) {
+    let mut t = Transcript { path, clock: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() };
+    let (mut seen, mut draft, mut phase) = (0usize, String::new(), Phase::Idle);
+    loop {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let inputs = backend.sent_inputs();
+        for (sid, input) in inputs.iter().skip(seen) {
+            if *sid != surface {
+                continue;
+            }
+            phase = match (std::mem::replace(&mut phase, Phase::Idle), input.as_str()) {
+                (Phase::Menu(saved), d @ ("1" | "2" | "3")) => {
+                    backend.set_screen_text(&surface, &saved);
+                    if d == "3" {
+                        t.result("toolu_menu", "The user doesn't want to proceed with this tool use. The tool use was rejected.", true);
+                        t.assistant(vec![text("好的，我不會刪除快取。要換個方式清理嗎？")]);
+                    } else {
+                        t.result("toolu_menu", "已刪除 build/sprite-cache", false);
+                        t.assistant(vec![text("快取已清掉，下次打包會重新產生圖集。")]);
+                    }
+                    set_life(&backend, agent_lifecycle::IDLE);
+                    Phase::Idle
+                }
+                (p @ Phase::Menu(_), _) => p,
+                (Phase::Working(..), "\x1b") => {
+                    set_life(&backend, agent_lifecycle::IDLE);
+                    Phase::Idle
+                }
+                (p @ Phase::Working(..), _) => p,
+                (Phase::Idle, "\r") if !draft.trim().is_empty() => {
+                    let d = std::mem::take(&mut draft);
+                    t.user(&d);
+                    set_life(&backend, agent_lifecycle::WORKING);
+                    Phase::Working(Instant::now() + Duration::from_millis(800), d)
+                }
+                (Phase::Idle, s) => {
+                    if !s.starts_with('\x1b') && s != "\r" {
+                        draft.push_str(s);
+                    }
+                    Phase::Idle
+                }
+            };
+        }
+        seen = inputs.len();
+        if matches!(&phase, Phase::Working(at, _) if Instant::now() >= *at) {
+            let Phase::Working(_, d) = std::mem::replace(&mut phase, Phase::Idle) else { unreachable!() };
+            if d.contains("權限") || d.contains("選單") {
+                t.assistant(vec![
+                    thinking("要清掉暫存的 sprite 快取，這個指令會刪檔，需要使用者同意。"),
+                    tool("toolu_menu", "Bash", json!({"description":"刪除暫存的 sprite 快取","command":"rm -rf build/sprite-cache"})),
+                ]);
+                let saved = backend.read_screen_text(&surface, 120).await.unwrap_or_default();
+                backend.set_screen_text(&surface, &permission_screen(&project));
+                set_life(&backend, agent_lifecycle::NEEDS_INPUT);
+                phase = Phase::Menu(saved);
+            } else {
+                let short: String = d.chars().take(40).collect();
+                t.assistant(vec![thinking("先理解需求，再回覆。"), text(&format!("收到：{short}\n\n- 我會先檢查 `src/LevelEditor.ts`\n- 再回報結果"))]);
+                set_life(&backend, agent_lifecycle::IDLE);
+            }
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let port: u16 = std::env::var("WEB_MOCK_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(18190);
@@ -84,6 +380,16 @@ async fn main() {
     let backend = Arc::new(MockCmuxBackend::new());
     backend.set_frame_override("surf-main-1", Some(rich_frame()));
     backend.set_frame_override("surf-main-3", Some(alternate_frame()));
+
+    let (claude_id, project, transcript) = setup_claude(&backend, &tmp).await;
+    // A second candidate folder for the new-session dialog.
+    let android_dir = tmp.join("android-app");
+    std::fs::create_dir_all(&android_dir).expect("android dir");
+    backend
+        .create_surface("ws-android", Some("android-app"), Some("terminal"), android_dir.to_str(), None)
+        .await
+        .expect("android surface");
+    tokio::spawn(fake_claude(backend.clone(), claude_id.clone(), project.clone(), transcript));
 
     let gateway = Arc::new(
         CmuxGateway::new("127.0.0.1", port, &token, backend.clone())
@@ -109,6 +415,7 @@ async fn main() {
         }
     });
 
+    println!("claude surface: {claude_id}  project: {}", project.display());
     println!("web mock: http://127.0.0.1:{port}/  token: {token}  (Ctrl+C to stop)");
     tokio::select! {
         _ = gateway.clone().run_with_listener(listener) => {}

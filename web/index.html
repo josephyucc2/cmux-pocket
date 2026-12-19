@@ -19,12 +19,18 @@
   </form>
 </section>
 <section id="main" class="hidden">
-  <aside id="sidebar"></aside>
+  <aside id="side">
+    <button id="new-claude-btn" type="button" class="primary">＋ 新增 Claude 對話</button>
+    <div id="sidebar"></div>
+  </aside>
   <div id="content">
     <header id="topbar">
       <span id="conn-dot" class="dot"></span>
       <span id="conn-text"></span>
       <span id="surface-title"></span>
+      <span id="view-switch" class="seg hidden" role="group" aria-label="檢視方式">
+        <button id="view-chat" type="button">對話</button><button id="view-term" type="button">終端</button>
+      </span>
       <button id="logout" type="button">登出 / 清除密鑰</button>
     </header>
     <div id="termwrap">
@@ -32,10 +38,52 @@
       <textarea id="kbd" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="終端機輸入"></textarea>
       <button id="pill" type="button" class="hidden"></button>
       <div id="empty">從左側選一個分頁</div>
+      <section id="chat" class="hidden" aria-label="Claude 對話">
+        <div id="chat-head">
+          <span id="chat-status" class="chat-status"><span class="dot"></span><span id="chat-status-text"></span></span>
+          <span id="chat-model" class="muted"></span>
+          <span class="spacer"></span>
+          <select id="chat-mode" aria-label="權限模式"></select>
+          <select id="chat-model-select" aria-label="切換模型"></select>
+          <select id="chat-effort" aria-label="思考強度"></select>
+        </div>
+        <div id="chat-list"></div>
+        <div id="chat-empty" class="hidden"></div>
+        <div id="chat-prompt" class="hidden" role="alertdialog" aria-label="Claude 在等你選擇"></div>
+        <div id="download" class="hidden" role="status"></div>
+        <div id="composer">
+          <div id="slash-menu" class="hidden" role="listbox"></div>
+          <textarea id="composer-input" rows="3" aria-label="訊息" spellcheck="false"></textarea>
+          <div class="composer-btns">
+            <button id="composer-now" type="button" class="hidden" title="讓 Claude 立刻收下排隊中的訊息">立即送出</button>
+            <button id="composer-stop" type="button" class="hidden" title="送出 Esc 中斷 Claude">停止（Esc）</button>
+            <button id="composer-send" type="button" class="primary">送出</button>
+          </div>
+        </div>
+      </section>
       <div id="toast" class="hidden"></div>
     </div>
   </div>
 </section>
+<dialog id="new-claude" aria-labelledby="nc-title">
+  <form id="nc-form" method="dialog">
+    <h2 id="nc-title">新增 Claude 對話</h2>
+    <p id="nc-desc" class="muted"></p>
+    <div class="label">帳號</div>
+    <div id="nc-accounts" class="chips"></div>
+    <label for="nc-folder" class="label">資料夾</label>
+    <input id="nc-folder" type="text" placeholder="例如 ~/Desktop/project" autocomplete="off" spellcheck="false">
+    <div id="nc-recent-label" class="label">最近用過的資料夾</div>
+    <div id="nc-candidates"></div>
+    <label for="nc-prompt" class="label">第一句話（選填）</label>
+    <textarea id="nc-prompt" rows="3" placeholder="想請 Claude 做什麼？"></textarea>
+    <p id="nc-error" class="error hidden" role="alert"></p>
+    <div class="dlg-btns">
+      <button id="nc-cancel" type="button">取消</button>
+      <button id="nc-start" type="submit" class="primary">開始</button>
+    </div>
+  </form>
+</dialog>
 <script type="module" src="/web/app.js"></script>
 </body>
 </html>

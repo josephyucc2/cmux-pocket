@@ -1,8 +1,11 @@
 import { TerminalView } from './term.js';
 import { attachInput } from './input.js';
+import { createChat } from './chat.js';
+import { defaultChatMode } from './chatlogic.js';
 
 const TOKEN_KEY = 'cmuxPocket.token';
 const LAST_KEY = 'cmuxPocket.lastSurface';
+const VIEW_KEY = 'cmuxPocket.viewModes'; // surface id -> 'chat' | 'terminal', only what the user picked
 const $ = (id) => document.getElementById(id);
 const uuid = () => crypto.randomUUID();
 
@@ -10,8 +13,8 @@ const clientId = sessionStorage.getItem('cmuxPocket.clientId') || 'web-' + uuid(
 sessionStorage.setItem('cmuxPocket.clientId', clientId);
 
 const view = new TerminalView($('term'));
-const state = { status: 'idle', selected: null, workspaces: [] };
-window.__pocket = { get view() { return view; }, get state() { return state; } };
+const state = { status: 'idle', selected: null, workspaces: [], view: 'terminal' };
+window.__pocket = { get view() { return view; }, get state() { return state; }, get chat() { return chat; } };
 
 let ws = null, authed = false, stopped = true; // stopped: no auto-reconnect (login screen / auth error)
 let attempt = 0, retryTimer = 0, pingTimer = 0;
@@ -20,11 +23,11 @@ const pending = new Map();
 let replayInFlight = null; // surface id
 
 // ---------- RPC ----------
-function rpc(method, params = {}) {
+function rpc(method, params = {}, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return reject(new Error('not connected'));
     const id = String(++seq);
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('timeout')); }, 10000);
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('timeout')); }, timeoutMs);
     pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify({ id, method, params }));
   });
@@ -90,6 +93,7 @@ function connect() {
     authed = false;
     replayInFlight = null;
     failPending();
+    chat.disconnected();
     if (stopped) return;
     attempt++;
     setStatus('reconnecting');
@@ -113,11 +117,12 @@ function onMessage(raw) {
     const p = pending.get(String(m.id));
     pending.delete(String(m.id));
     clearTimeout(p.timer);
-    if (m.error) p.reject(new Error(m.error.message || 'rpc error'));
+    if (m.error) p.reject(Object.assign(new Error(m.error.message || 'rpc error'), { code: m.error.code }));
     else p.resolve(m.result);
     return;
   }
   if (m.event === 'terminal.render_grid') return onFrame(m.data);
+  if (m.event === 'chat.update') return chat.onUpdate(m.data);
   if (m.event === 'workspace.tree') {
     if (m.data && Array.isArray(m.data.workspaces)) setWorkspaces(m.data.workspaces);
   } else if (m.event === 'mobile.sync.delta') {
@@ -154,7 +159,8 @@ async function bootstrap() {
 }
 
 function sendVisibility() {
-  rpc('mobile.client.visibility', { visible: !document.hidden, view: 'terminal', surface_id: state.selected }).catch(() => {});
+  // view 'chat' pauses terminal frames for this connection and lets the gateway poll the transcript.
+  rpc('mobile.client.visibility', { visible: !document.hidden, view: state.selected && state.view === 'chat' ? 'chat' : 'terminal', surface_id: state.selected }).catch(() => {});
 }
 document.addEventListener('visibilitychange', () => { if (authed) sendVisibility(); });
 
@@ -168,8 +174,10 @@ function setWorkspaces(list) {
   if (state.selected && !findSurface(state.selected)) {
     state.selected = null;
     view.reset();
+    applyView();
   }
   renderAll();
+  chat.refresh();
 }
 function findSurface(id) {
   for (const w of state.workspaces) for (const s of w.surfaces || []) if (s.id === id) return s;
@@ -210,19 +218,61 @@ function renderAll() {
   const sel = state.selected && findSurface(state.selected);
   $('surface-title').textContent = sel ? surfLabel(sel) : '';
   $('empty').classList.toggle('hidden', !!sel);
+  $('view-switch').classList.toggle('hidden', !sel);
+  $('view-chat').classList.toggle('on', state.view === 'chat');
+  $('view-term').classList.toggle('on', state.view !== 'chat');
   updatePill();
 }
 
 // ---------- surface / frames ----------
-async function selectSurface(id) {
+// A new Claude tab opens in chat for this page session only: not a pick, so it is not stored (Android chatModes).
+const forcedViews = new Map();
+function viewModes() { try { return JSON.parse(localStorage.getItem(VIEW_KEY) || '{}') || {}; } catch { return {}; } }
+// Claude surfaces open in chat (like Android after 0c7ad42) unless the user picked otherwise.
+function viewOf(id) {
+  const picked = viewModes()[id];
+  if (picked === 'chat' || picked === 'terminal') return picked;
+  if (forcedViews.has(id)) return forcedViews.get(id);
+  const s = findSurface(id);
+  return s && defaultChatMode(s) ? 'chat' : 'terminal';
+}
+function setView(v) {
+  if (!state.selected || v === state.view) return;
+  const m = viewModes();
+  m[state.selected] = v;
+  localStorage.setItem(VIEW_KEY, JSON.stringify(m));
+  state.view = v;
+  applyView();
+  renderAll();
+  sendVisibility();
+  if (v === 'terminal' && authed) replay(state.selected).catch(() => {});
+}
+function applyView() {
+  if (state.selected && state.view === 'chat') {
+    if (authed) chat.show(state.selected);
+  } else {
+    if (chat.current) chat.hide(authed);
+    if (state.selected) $('kbd').focus();
+  }
+}
+$('view-chat').onclick = () => setView('chat');
+$('view-term').onclick = () => setView('terminal');
+
+async function selectSurface(id, forceView) {
+  if (forceView) {
+    await refreshWorkspaces().catch(() => {});
+    forcedViews.set(id, forceView);
+  }
   state.selected = id;
+  state.view = viewOf(id);
   localStorage.setItem(LAST_KEY, id);
   view.reset();
   renderAll();
-  $('kbd').focus();
+  applyView();
   sendVisibility();
   await rpc('mobile.surface.focus', { surface_id: id, client_id: clientId });
-  await replay(id);
+  // In chat view the grid is not shown; setView('terminal') replays it on the switch.
+  if (state.view !== 'chat') await replay(id);
 }
 async function replay(id) {
   if (replayInFlight === id) return; // single flight
@@ -235,7 +285,7 @@ async function replay(id) {
   }
 }
 function onFrame(f) {
-  if (!f || f.surface_id !== state.selected) return;
+  if (!f || f.surface_id !== state.selected || state.view === 'chat') return; // chat view: replayed on the switch to 終端
   if (view.applyFrame(f) === 'need_replay') replay(f.surface_id).catch(() => {});
   updatePill();
 }
@@ -296,6 +346,13 @@ $('term').addEventListener('contextmenu', async (ev) => {
 
 window.addEventListener('resize', () => view.fit());
 
+const chat = createChat({
+  rpc, clientId, findSurface, toast,
+  selectSurface,
+  getWorkspaces: () => state.workspaces,
+  getSelected: () => state.selected,
+});
+
 // ---------- login / logout ----------
 $('login-form').addEventListener('submit', (ev) => {
   ev.preventDefault();
@@ -316,6 +373,7 @@ $('logout').onclick = () => {
   state.selected = null;
   state.workspaces = [];
   view.reset();
+  chat.reset();
   const old = ws;
   ws = null;
   authed = false;
