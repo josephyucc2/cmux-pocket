@@ -1,0 +1,158 @@
+// Dev-only end-to-end check: mock gateway + headless Chrome over CDP. Writes web/shots/*.png.
+// Run: cargo build -p cmux-pocket-gateway --example web_mock && node web/tests/shots.mjs
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const shots = join(root, "web", "shots");
+mkdirSync(shots, { recursive: true });
+const PORT = 18190, CDP = 9339, URL0 = "http://127.0.0.1:" + PORT + "/";
+const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const procs = [];
+let mock = null;
+const checks = [];
+const check = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); };
+
+function startMock() {
+  mock = spawn(join(root, "target/debug/examples/web_mock"), [], { env: { ...process.env, CMUX_POCKET_NO_LAUNCHD: "1" }, stdio: "ignore" });
+  procs.push(mock);
+}
+async function waitHttp(url, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { try { const r = await fetch(url); if (r.ok) return; } catch {} await sleep(200); }
+  throw new Error("timeout waiting " + url);
+}
+const killAll = () => { for (const p of procs) try { p.kill("SIGKILL"); } catch {} };
+const hardStop = setTimeout(() => { console.error("overall timeout"); killAll(); process.exit(2); }, 150000);
+
+const userDir = mkdtempSync(join(tmpdir(), "pocket-chrome-"));
+try {
+  startMock();
+  await waitHttp(URL0);
+  const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--no-first-run", "--disable-gpu", "--user-data-dir=" + userDir,
+    "--remote-debugging-port=" + CDP, "--window-size=1400,900", "about:blank"], { stdio: "ignore" });
+  procs.push(chrome);
+  await waitHttp("http://127.0.0.1:" + CDP + "/json/version");
+  const page = (await (await fetch("http://127.0.0.1:" + CDP + "/json/list")).json()).find((t) => t.type === "page");
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  let n = 0; const waits = new Map(); const errors = [];
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); }
+    if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") errors.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
+    if (m.method === "Log.entryAdded" && m.params.entry.level === "error") errors.push(m.params.entry.text);
+  };
+  const cdp = (method, params = {}) => new Promise((r) => { const id = ++n; waits.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+  const js = async (expr) => { const r = await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(expr + ": " + r.result.exceptionDetails.text); return r.result.result.value; };
+  const until = async (expr, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await js(expr)) return true; await sleep(100); } return false; };
+  const shot = async (name) => { const r = await cdp("Page.captureScreenshot", { format: "png" }); writeFileSync(join(shots, name + ".png"), Buffer.from(r.result.data, "base64")); };
+  const gridText = "__pocket.view.engine.grid.map(r => r.map(c => c.ch).join('')).join('\\n')";
+  const sent = "window.__sent";
+  const key = async (k, code, vk, modifiers = 0, text) => {
+    await cdp("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code, windowsVirtualKeyCode: vk, modifiers, text });
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, modifiers });
+  };
+  const clickSurf = (label) => js("(() => { const r = [...document.querySelectorAll('.surf')].find(e => e.textContent.includes(" + JSON.stringify(label) + ")); r.click(); return true; })()");
+
+  await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Log.enable");
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
+  // Record outgoing RPCs (never the auth frame, so no token in the record).
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__sent=[];const s=WebSocket.prototype.send;WebSocket.prototype.send=function(d){try{const m=JSON.parse(d);if(m.method)window.__sent.push({method:m.method,params:m.params});}catch{}return s.call(this,d);};" });
+  await cdp("Page.navigate", { url: URL0 });
+  await until("!!document.getElementById('token') && !document.getElementById('login').classList.contains('hidden')");
+  await shot("01-login");
+
+  await js("document.getElementById('token').value='wrong-token'; document.getElementById('login-form').requestSubmit(); true");
+  check("bad token shows error", await until("document.getElementById('login-error').textContent.includes('密鑰錯誤')"));
+  await shot("02-bad-token");
+
+  await js("document.getElementById('token').value='mock-token'; document.getElementById('login-form').requestSubmit(); true");
+  check("connects", await until("__pocket.state.status==='connected'"));
+  check("sidebar lists surfaces", await until("document.querySelectorAll('.surf').length>=6"), await js("[...document.querySelectorAll('.surf')].map(e=>e.textContent).join(' | ')"));
+  check("token not in URL", !(await js("location.href")).includes("mock-token"));
+  await shot("03-connected");
+
+  await clickSurf("#1 zsh");
+  check("showcase baseline", await until("__pocket.view.engine.hasBaseline && __pocket.view.engine.scrollback.length>=200"), await js("__pocket.view.engine.scrollback.length"));
+  const g1 = await js(gridText);
+  check("wide CJK rendered in grid", /繁|中文|你好/.test(g1));
+  const attrs = await js("(() => { const f = __pocket.view.engine.grid.flat(); return {bold:f.some(c=>c.bold), italic:f.some(c=>c.italic), underline:f.some(c=>c.underline), inverse:f.some(c=>c.inverse), wide:f.some(c=>c.width===2), colors:new Set(f.map(c=>c.fg)).size}; })()");
+  check("styles present", attrs.bold && attrs.italic && attrs.underline && attrs.inverse && attrs.wide && attrs.colors >= 4, attrs);
+  await shot("04-showcase");
+
+  const box = await js("(() => { const r = document.getElementById('term').getBoundingClientRect(); return {x:r.x+r.width/2, y:r.y+r.height/2}; })()");
+  await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: box.x, y: box.y, deltaX: 0, deltaY: -800 });
+  check("local scrollback", await until("__pocket.view.scrollOffset>0"), await js("__pocket.view.scrollOffset"));
+  await shot("05-scrollback");
+  await js("document.getElementById('pill').click(); true");
+  check("pill returns to bottom", await until("__pocket.view.scrollOffset===0"));
+
+  await clickSurf("#3 tests");
+  await until("__pocket.view.engine.hasBaseline && __pocket.view.engine.activeScreen==='alternate'");
+  await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: box.x, y: box.y, deltaX: 0, deltaY: -400 });
+  check("alt screen wheel goes to host", await until(sent + ".some(m=>m.method==='mobile.terminal.scroll' && m.params.delta_lines>0)"));
+
+  await clickSurf("#2 Claude Code");
+  await until("__pocket.view.engine.hasBaseline");
+  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: box.x, y: box.y, button: "left", clickCount: 1 });
+  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: box.x, y: box.y, button: "left", clickCount: 1 });
+  check("textarea focused", await until("document.activeElement && document.activeElement.id==='kbd'"));
+  for (const ch of "help") await key(ch, "Key" + ch.toUpperCase(), ch.toUpperCase().charCodeAt(0), 0, ch);
+  await key("Enter", "Enter", 13, 0, "\r");
+  check("typed command echoed by mock", await until(gridText + ".includes('Available commands')"));
+  // 注音 composition: partial text must never be sent.
+  await cdp("Input.imeSetComposition", { text: "ㄋ", selectionStart: 1, selectionEnd: 1 });
+  await cdp("Input.imeSetComposition", { text: "ㄋㄧˇ", selectionStart: 3, selectionEnd: 3 });
+  await cdp("Input.imeSetComposition", { text: "你", selectionStart: 1, selectionEnd: 1 });
+  await cdp("Input.insertText", { text: "你好" });
+  check("IME commit echoed", await until(gridText + ".includes('你好')"));
+  const inputs = await js(sent + ".filter(m=>m.method==='mobile.terminal.input').map(m=>[m.params.text,m.params.input_kind])");
+  check("IME sent once, no partial text", inputs.filter(([t]) => t === "你好").length === 1 && !inputs.some(([t]) => /[ㄋㄧˇ]/.test(t) || t === "你"), inputs);
+  check("Enter sent as key \\r", inputs.some(([t, k]) => t === "\r" && k === "key"));
+  await key("c", "KeyC", 67, 2); // Ctrl+C
+  await key("ArrowUp", "ArrowUp", 38);
+  await key("Tab", "Tab", 9, 8); // Shift+Tab
+  const inputs2 = await js(sent + ".filter(m=>m.method==='mobile.terminal.input').map(m=>m.params.text)");
+  check("Ctrl+C / Up / Shift+Tab", inputs2.includes("\x03") && inputs2.includes("\x1b[A") && inputs2.includes("\x1b[Z"), inputs2.slice(-3));
+  await js("(() => { const dt = new DataTransfer(); dt.setData('text/plain', 'echo pasted\\r\\nline2'); document.getElementById('kbd').dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); return true; })()");
+  check("paste sends text", await until(sent + ".some(m=>m.method==='mobile.terminal.input' && m.params.text==='echo pasted\\nline2' && m.params.input_kind==='text')"));
+  await shot("06-typing-ime");
+
+  await clickSurf("logcat");
+  await until("__pocket.view.engine.hasBaseline");
+  const s1 = await js("__pocket.view.engine.stateSeq");
+  await sleep(2500);
+  const s2 = await js("__pocket.view.engine.stateSeq");
+  check("live updates", s2 > s1, { s1, s2 });
+  await shot("07-live");
+
+  check("never reports viewport", !(await js(sent + ".some(m=>/viewport/.test(m.method))")));
+  mock.kill("SIGKILL");
+  check("shows reconnecting", await until("__pocket.state.status==='reconnecting'"));
+  await shot("08-reconnecting");
+  startMock();
+  check("reconnects + re-replays", await until("__pocket.state.status==='connected' && __pocket.view.engine.hasBaseline", 25000));
+  await sleep(500);
+  await shot("09-reconnected");
+
+  await js("window.confirm = () => true; document.getElementById('logout').click(); true");
+  check("logout clears token", await until("localStorage.getItem('cmuxPocket.token')===null && !document.getElementById('login').classList.contains('hidden')"));
+  await shot("10-logout");
+  check("no page errors", errors.length === 0, errors);
+  ws.close();
+} catch (e) {
+  check("driver", false, String(e && e.stack || e));
+} finally {
+  clearTimeout(hardStop);
+  killAll();
+  await sleep(300);
+  try { rmSync(userDir, { recursive: true, force: true }); } catch {}
+}
+for (const c of checks) console.log((c.ok ? "PASS " : "FAIL ") + c.name + (c.ok || c.detail === undefined ? "" : "  " + JSON.stringify(c.detail)));
+process.exit(checks.every((c) => c.ok) ? 0 : 1);

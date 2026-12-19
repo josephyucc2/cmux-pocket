@@ -337,7 +337,10 @@ impl CmuxGateway {
     }
 
     /// Handles a single incoming TCP connection.
-    pub async fn handle_connection(self: Arc<Self>, stream: TcpStream, peer_addr: SocketAddr) {
+    pub async fn handle_connection(self: Arc<Self>, mut stream: TcpStream, peer_addr: SocketAddr) {
+        if crate::web::serve_if_http(&mut stream).await {
+            return;
+        }
         let ws_stream = match tokio_tungstenite::accept_async(stream).await {
             Ok(ws) => ws,
             Err(e) => {
@@ -650,7 +653,7 @@ impl CmuxGateway {
     pub async fn start(self: &Arc<Self>) -> Result<TcpListener, GatewayError> {
         let addr = self.bind_addr();
         let listener = TcpListener::bind(&addr).await?;
-        info!("cmux WebSocket Gateway listening on ws://{}", addr);
+        info!("cmux WebSocket Gateway listening on ws://{} (web client at http://{}/)", addr, addr);
 
         self.spawn_background_tasks();
         Ok(listener)

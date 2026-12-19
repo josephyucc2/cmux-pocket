@@ -15,6 +15,7 @@ pub mod stats;
 pub mod surface_locks;
 pub mod updates;
 pub mod viewport;
+pub mod web;
 
 pub use agent::{AgentEventSupervisor, CompletionForward, EventDedup, SurfaceCompletionGate};
 pub use auth::{

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux Pocket</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<section id="login" class="hidden">
+  <form id="login-form" class="card">
+    <h1>cmux Pocket</h1>
+    <label for="token">閘道密鑰</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" required>
+    <p id="login-error" class="error hidden"></p>
+    <button type="submit" class="primary">連線</button>
+    <p class="hint">密鑰就是 Mac 上閘道的 token，只會存在這個瀏覽器裡，不會放進網址或程式碼。</p>
+  </form>
+</section>
+<section id="main" class="hidden">
+  <aside id="sidebar"></aside>
+  <div id="content">
+    <header id="topbar">
+      <span id="conn-dot" class="dot"></span>
+      <span id="conn-text"></span>
+      <span id="surface-title"></span>
+      <button id="logout" type="button">登出 / 清除密鑰</button>
+    </header>
+    <div id="termwrap">
+      <div id="term" class="term"></div>
+      <textarea id="kbd" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="終端機輸入"></textarea>
+      <button id="pill" type="button" class="hidden"></button>
+      <div id="empty">從左側選一個分頁</div>
+      <div id="toast" class="hidden"></div>
+    </div>
+  </div>
+</section>
+<script type="module" src="/web/app.js"></script>
+</body>
+</html>

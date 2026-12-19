@@ -244,6 +244,8 @@ pub struct MockCmuxBackend {
     /// Every `send_input` call as (surface, text), for asserting what was typed.
     sent_inputs: Arc<Mutex<Vec<(String, String)>>>,
     shift_tab_screens: Arc<Mutex<Vec<String>>>,
+    /// Fixed frame served instead of the echo session (dev harness showcase).
+    frame_overrides: Arc<Mutex<HashMap<String, RenderGridFrame>>>,
 }
 
 impl Default for MockCmuxBackend {
@@ -399,7 +401,26 @@ impl MockCmuxBackend {
             screen_texts: Arc::new(Mutex::new(HashMap::new())),
             sent_inputs: Arc::new(Mutex::new(Vec::new())),
             shift_tab_screens: Arc::new(Mutex::new(Vec::new())),
+            frame_overrides: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Serves `frame` for `surface_id` from snapshot/scroll/read-screen; `None` restores the echo session.
+    pub fn set_frame_override(&self, surface_id: &str, frame: Option<RenderGridFrame>) {
+        let mut map = self.frame_overrides.lock();
+        match frame {
+            Some(f) => map.insert(surface_id.to_string(), f),
+            None => map.remove(surface_id),
+        };
+    }
+
+    fn override_frame(&self, surface_id: &str, max_scrollback_rows: usize) -> Option<RenderGridFrame> {
+        let mut frame = self.frame_overrides.lock().get(surface_id)?.clone();
+        if max_scrollback_rows == 0 {
+            frame.scrollback_rows = None;
+            frame.scrollback_spans = None;
+        }
+        Some(frame)
     }
 
     /// Sets (or clears) the Claude session reported for a surface UUID.
@@ -787,6 +808,9 @@ impl CmuxBackend for MockCmuxBackend {
         _col: usize,
         _row: usize,
     ) -> Result<RenderGridFrame, CmuxError> {
+        if let Some(frame) = self.override_frame(surface_id, 0) {
+            return Ok(frame);
+        }
         let session = self.get_or_create_session(surface_id);
         Ok(session.get_full_snapshot(0))
     }
@@ -796,11 +820,17 @@ impl CmuxBackend for MockCmuxBackend {
         surface_id: &str,
         max_scrollback_rows: usize,
     ) -> Result<RenderGridFrame, CmuxError> {
+        if let Some(frame) = self.override_frame(surface_id, max_scrollback_rows) {
+            return Ok(frame);
+        }
         let session = self.get_or_create_session(surface_id);
         Ok(session.get_full_snapshot(max_scrollback_rows))
     }
 
     async fn read_screen_fallback(&self, surface_id: &str) -> Result<RenderGridFrame, CmuxError> {
+        if let Some(frame) = self.override_frame(surface_id, 0) {
+            return Ok(frame);
+        }
         let session = self.get_or_create_session(surface_id);
         Ok(session.get_full_snapshot(0))
     }
