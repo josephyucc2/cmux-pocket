@@ -135,14 +135,20 @@ pub fn shell_single_quote(s: &str) -> String {
 /// the terminal (control characters, Tab completion and the ~1 KiB line limit would mangle it):
 /// the shell reads it from `prompt_file` and deletes the file before claude starts. The caller
 /// generates `prompt_file` and keeps it to printable ASCII without `'`. `command` skips aliases;
-/// `--` keeps a prompt starting with "-" from being read as a flag.
-pub fn claude_launch_command(prompt_file: Option<&str>) -> String {
+/// `--` keeps a prompt starting with "-" from being read as a flag. `account` picks the wrapper
+/// command: None / "main" = `claude`, "b" / "c" / "d" = `claude-b` / `claude-c` / `claude-d`
+/// (the caller whitelists it; anything else falls back to `claude`).
+pub fn claude_launch_command(prompt_file: Option<&str>, account: Option<&str>) -> String {
+    let program = match account {
+        Some(a @ ("b" | "c" | "d")) => format!("claude-{a}"),
+        _ => "claude".to_string(),
+    };
     match prompt_file {
         Some(f) => {
             let f = shell_single_quote(f);
-            format!("claude -- \"$(command cat {f}; command rm -f {f})\"")
+            format!("{program} -- \"$(command cat {f}; command rm -f {f})\"")
         }
-        None => "claude".to_string(),
+        None => program,
     }
 }
 

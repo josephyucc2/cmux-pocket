@@ -215,6 +215,9 @@ pub struct SurfaceCreateParams {
     /// First message for Claude when `launch` is "claude"; blank = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Claude account when `launch` is "claude": "main" (default), "b", "c" or "d".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

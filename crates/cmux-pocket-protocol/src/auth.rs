@@ -37,7 +37,7 @@ pub const CAP_NEEDS_ME: &str = "needs_me.v1";
 /// Advertised only after probing that host capability.
 pub const CAP_TERMINAL_VIEWPORT: &str = "terminal.viewport.v1";
 
-/// `mobile.surface.create` understands `cwd`, `launch: "claude"` and `prompt`.
+/// `mobile.surface.create` understands `cwd`, `launch: "claude"`, `prompt` and `account`.
 pub const CAP_SURFACE_LAUNCH: &str = "surface.launch.v1";
 
 /// `file.read` understands `download: true` (any file type, up to 100 MB, 1 MB chunks).

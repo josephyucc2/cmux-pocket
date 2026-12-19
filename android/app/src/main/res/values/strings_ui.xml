@@ -259,6 +259,8 @@
 
     <string name="dlg_new_claude_title">New Claude Session</string>
     <string name="dlg_new_claude_desc">Open a new tab in \'%1$s\' and start Claude</string>
+    <string name="dlg_new_claude_account_label">Account</string>
+    <string name="dlg_new_claude_account_main">Main</string>
     <string name="dlg_new_claude_folder_label">Folder</string>
     <string name="dlg_new_claude_folder_placeholder">e.g. ~/Desktop/project</string>
     <string name="dlg_new_claude_recent">Recent folders</string>

@@ -1168,11 +1168,17 @@ fun CmuxApp(
             NewClaudeSessionDialog(
                 workspaceName = activeWorkspace?.name.orEmpty(),
                 candidates = claudeCwdCandidates(workspaces, activeWorkspace?.stableKey, selectedSurfaceId, settingsManager.recentClaudeFolders),
+                initialAccount = normalizeClaudeAccount(settingsManager.lastClaudeAccount),
                 onDismissRequest = { showNewClaudeDialog = false },
-                onConfirm = { cwd, prompt, onResult ->
-                    viewModel.createSurface(activeWorkspace?.stableKey, cwd = cwd, launchClaude = true, prompt = prompt) { err ->
+                onConfirm = { cwd, prompt, account, onResult ->
+                    // null for the main account so an older gateway sees the same request as before.
+                    viewModel.createSurface(
+                        activeWorkspace?.stableKey, cwd = cwd, launchClaude = true, prompt = prompt,
+                        account = account.takeIf { it != "main" }
+                    ) { err ->
                         if (err == null) {
                             settingsManager.recentClaudeFolders = pushRecentFolder(settingsManager.recentClaudeFolders, cwd)
+                            settingsManager.lastClaudeAccount = account
                             showNewClaudeDialog = false
                         } else onResult(err)
                     }

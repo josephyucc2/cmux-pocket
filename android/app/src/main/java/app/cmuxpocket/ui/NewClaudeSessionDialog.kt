@@ -28,6 +28,11 @@ fun pushRecentFolder(recent: List<String>, folder: String, max: Int = 10): List<
     return (listOf(f) + recent.mapNotNull(::normalizeCwd)).distinct().take(max)
 }
 
+val CLAUDE_ACCOUNTS = listOf("main", "b", "c", "d")
+
+/** One of [CLAUDE_ACCOUNTS]; anything else (null, old value) means the main account. */
+fun normalizeClaudeAccount(raw: String?): String = raw?.takeIf { it in CLAUDE_ACCOUNTS } ?: "main"
+
 /** TIMEOUT means the Mac never answered in time: the tab may exist anyway, so a retry can open a second one. */
 enum class ClaudeStartErrorKind { NOT_FOUND, NOT_ABSOLUTE, TIMEOUT, NOT_CONNECTED, OTHER }
 
@@ -81,13 +86,15 @@ fun claudeCwdCandidates(
 fun NewClaudeSessionDialog(
     workspaceName: String,
     candidates: List<String>,
+    initialAccount: String,
     onDismissRequest: () -> Unit,
     /** Start the session; [onResult] gets null on success or the raw error message. */
-    onConfirm: (cwd: String, prompt: String?, onResult: (error: String?) -> Unit) -> Unit
+    onConfirm: (cwd: String, prompt: String?, account: String, onResult: (error: String?) -> Unit) -> Unit
 ) {
     val theme = CmuxTheme.colors
     var cwd by remember { mutableStateOf(candidates.firstOrNull().orEmpty()) }
     var prompt by remember { mutableStateOf("") }
+    var account by remember { mutableStateOf(normalizeClaudeAccount(initialAccount)) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<ClaudeStartError?>(null) }
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -113,6 +120,27 @@ fun NewClaudeSessionDialog(
                     fontSize = 13.sp,
                     color = theme.onContainerMuted
                 )
+                Text(
+                    text = stringResource(R.string.dlg_new_claude_account_label),
+                    fontSize = 11.sp,
+                    color = theme.onContainerMuted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CLAUDE_ACCOUNTS.forEach { a ->
+                        FilterChip(
+                            selected = a == account,
+                            onClick = { account = a },
+                            label = {
+                                Text(if (a == "main") stringResource(R.string.dlg_new_claude_account_main) else a)
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                labelColor = theme.onContainer,
+                                selectedContainerColor = theme.primary,
+                                selectedLabelColor = theme.onPrimary
+                            )
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = cwd,
                     onValueChange = { cwd = it; error = null },
@@ -170,7 +198,7 @@ fun NewClaudeSessionDialog(
                 onClick = {
                     busy = true
                     error = null
-                    onConfirm(cwd.trim(), prompt.trim().ifEmpty { null }) { err ->
+                    onConfirm(cwd.trim(), prompt.trim().ifEmpty { null }, account) { err ->
                         busy = false
                         if (err != null) error = classifyClaudeStartError(err)
                     }

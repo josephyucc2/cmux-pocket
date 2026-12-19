@@ -6,6 +6,7 @@ import app.cmuxpocket.ui.ClaudeStartError
 import app.cmuxpocket.ui.ClaudeStartErrorKind.*
 import app.cmuxpocket.ui.claudeCwdCandidates
 import app.cmuxpocket.ui.classifyClaudeStartError
+import app.cmuxpocket.ui.normalizeClaudeAccount
 import app.cmuxpocket.ui.pushRecentFolder
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -20,6 +21,12 @@ class NewClaudeSessionTest {
         ws("w1", s("s1", "/a"), s("s2", "/b/")),
         ws("w2", s("s3", "/c"), s("s4", "/a"))
     )
+
+    @Test
+    fun claudeAccountNormalizes() {
+        for (a in listOf("main", "b", "c", "d")) assertEquals(a, normalizeClaudeAccount(a))
+        for (bad in listOf(null, "", "a", "B", "claude-b", " b")) assertEquals("main", normalizeClaudeAccount(bad))
+    }
 
     @Test
     fun selectedFirstThenActiveThenOthers() {

@@ -90,11 +90,21 @@ fn test_shell_single_quote() {
 
 #[test]
 fn test_claude_launch_command() {
-    assert_eq!(claude_launch_command(None), "claude");
+    assert_eq!(claude_launch_command(None, None), "claude");
     assert_eq!(
-        claude_launch_command(Some("/c/prompts/ab12.txt")),
+        claude_launch_command(Some("/c/prompts/ab12.txt"), None),
         r#"claude -- "$(command cat '/c/prompts/ab12.txt'; command rm -f '/c/prompts/ab12.txt')""#
     );
+    assert_eq!(claude_launch_command(None, Some("main")), "claude");
+    for a in ["b", "c", "d"] {
+        assert_eq!(claude_launch_command(None, Some(a)), format!("claude-{a}"));
+        assert_eq!(
+            claude_launch_command(Some("/c/p.txt"), Some(a)),
+            format!(r#"claude-{a} -- "$(command cat '/c/p.txt'; command rm -f '/c/p.txt')""#)
+        );
+    }
+    // Unknown names never build a program name.
+    assert_eq!(claude_launch_command(None, Some("x; rm")), "claude");
 }
 
 #[test]

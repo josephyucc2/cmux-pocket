@@ -35,13 +35,18 @@ fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, String> 
     }
 }
 
-/// Validates the optional `cwd` / `launch` / `prompt` params into
-/// (cwd, launch claude, first prompt for claude).
+/// Validates the optional `cwd` / `launch` / `prompt` / `account` params into
+/// (cwd, launch claude, first prompt for claude, claude account "b"/"c"/"d"; None = main).
 fn surface_start(
     params: &Value,
     home: Option<&str>,
-) -> Result<(Option<String>, bool, Option<String>), String> {
+) -> Result<(Option<String>, bool, Option<String>, Option<String>), String> {
     let (cwd, launch, prompt) = (opt_str(params, "cwd")?, opt_str(params, "launch")?, opt_str(params, "prompt")?);
+    let account = match opt_str(params, "account")? {
+        None | Some("") | Some("main") => None,
+        Some(a @ ("b" | "c" | "d")) => Some(a),
+        Some(other) => return Err(format!("Unsupported account: {other}")),
+    };
 
     let cwd = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
@@ -67,7 +72,8 @@ fn surface_start(
         Some(other) => return Err(format!("Unsupported launch: {other}")),
     };
     let prompt = prompt.filter(|p| claude && !p.trim().is_empty()).map(String::from);
-    Ok((cwd, claude, prompt))
+    let account = account.filter(|_| claude).map(String::from);
+    Ok((cwd, claude, prompt, account))
 }
 
 /// First prompts wait here for the new terminal's shell, next to uploads in the gateway's cache dir.
@@ -124,7 +130,7 @@ pub(crate) async fn handle_create(
         .unwrap_or("terminal");
 
     let home = std::env::var("HOME").ok();
-    let (cwd, claude, prompt) = match surface_start(params, home.as_deref()) {
+    let (cwd, claude, prompt, account) = match surface_start(params, home.as_deref()) {
         Ok(v) => v,
         Err(message) => {
             let err_res = json!({
@@ -139,13 +145,13 @@ pub(crate) async fn handle_create(
     let mut prompt_file = None;
     let command = match prompt {
         _ if !claude => None,
-        None => Some(claude_launch_command(None)),
+        None => Some(claude_launch_command(None, account.as_deref())),
         Some(prompt) => {
             let dir = prompt_dir(ctx.uploads_root);
             sweep_prompt_files(&dir, Duration::from_secs(3600));
             match write_prompt_file(&dir, &prompt) {
                 Ok(path) => {
-                    let command = claude_launch_command(path.to_str());
+                    let command = claude_launch_command(path.to_str(), account.as_deref());
                     prompt_file = Some(path);
                     Some(command)
                 }
@@ -398,20 +404,37 @@ mod tests {
 
     #[test]
     fn no_new_params() {
-        assert_eq!(surface_start(&json!({"title": "x"}), None), Ok((None, false, None)));
-        let nulls = json!({"cwd": null, "launch": null, "prompt": null});
-        assert_eq!(surface_start(&nulls, None), Ok((None, false, None)));
+        assert_eq!(surface_start(&json!({"title": "x"}), None), Ok((None, false, None, None)));
+        let nulls = json!({"cwd": null, "launch": null, "prompt": null, "account": null});
+        assert_eq!(surface_start(&nulls, None), Ok((None, false, None, None)));
     }
 
     #[test]
     fn claude_prompt_passes_verbatim() {
         let raw = "it's\n$HOME `id` 你好";
         let p = json!({"launch": "claude", "prompt": raw});
-        assert_eq!(surface_start(&p, None), Ok((None, true, Some(raw.to_string()))));
+        assert_eq!(surface_start(&p, None), Ok((None, true, Some(raw.to_string()), None)));
         let p = json!({"launch": "claude", "prompt": "  "});
-        assert_eq!(surface_start(&p, None), Ok((None, true, None)));
+        assert_eq!(surface_start(&p, None), Ok((None, true, None, None)));
         // A prompt without launch starts nothing.
-        assert_eq!(surface_start(&json!({"prompt": "hi"}), None), Ok((None, false, None)));
+        assert_eq!(surface_start(&json!({"prompt": "hi"}), None), Ok((None, false, None, None)));
+    }
+
+    #[test]
+    fn account_is_whitelisted_and_needs_claude() {
+        for (raw, want) in [("", None), ("main", None), ("b", Some("b")), ("c", Some("c")), ("d", Some("d"))] {
+            let p = json!({"launch": "claude", "account": raw});
+            assert_eq!(surface_start(&p, None), Ok((None, true, None, want.map(String::from))), "{raw}");
+        }
+        assert_eq!(surface_start(&json!({"launch": "claude"}), None), Ok((None, true, None, None)));
+        for bad in ["a", "B", "claude-b", "b; rm -rf ~", " b"] {
+            let err = surface_start(&json!({"launch": "claude", "account": bad}), None).unwrap_err();
+            assert_eq!(err, format!("Unsupported account: {bad}"));
+        }
+        // Rejected even without launch; valid but ignored without launch=claude.
+        assert!(surface_start(&json!({"account": "z"}), None).is_err());
+        assert_eq!(surface_start(&json!({"account": "b"}), None), Ok((None, false, None, None)));
+        assert!(surface_start(&json!({"account": 1}), None).unwrap_err().ends_with("must be a string"));
     }
 
     #[test]
@@ -441,10 +464,10 @@ mod tests {
         let long_cjk = "測".repeat(3000);
         for prompt in ["a\u{3}b\u{15}'; touch /tmp/x #", "def f():\n\treturn 1\t# tab", long_cjk.as_str()] {
             let path = write_prompt_file(&dir, prompt).unwrap();
-            let command = claude_launch_command(path.to_str());
+            let command = claude_launch_command(path.to_str(), None);
             assert!(command.chars().all(|c| c.is_ascii_graphic() || c == ' '), "{command:?}");
             // Fixed shape: only the generated path varies, never the prompt.
-            let template = claude_launch_command(Some("")).len();
+            let template = claude_launch_command(Some(""), None).len();
             assert_eq!(command.len(), template + 2 * path.as_os_str().len());
             let saved = std::fs::read_to_string(&path).unwrap();
             assert_eq!(saved, format!("{} ", prompt.trim_end()), "{prompt:?}");
@@ -503,7 +526,7 @@ mod tests {
         assert!(surface_start(&json!({"cwd": "~/cmux_pocket_surface_test_sub"}), Some(&home))
             .unwrap_err()
             .starts_with("Working directory not found"));
-        assert_eq!(surface_start(&json!({"cwd": ""}), None), Ok((None, false, None)));
+        assert_eq!(surface_start(&json!({"cwd": ""}), None), Ok((None, false, None, None)));
     }
 
     #[test]

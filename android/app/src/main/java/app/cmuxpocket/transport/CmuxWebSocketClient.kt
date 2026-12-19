@@ -500,7 +500,8 @@ class CmuxWebSocketClient(
         mutationId: String = UUID.randomUUID().toString(),
         cwd: String? = null,
         launch: String? = null,
-        prompt: String? = null
+        prompt: String? = null,
+        account: String? = null
     ): SurfaceCreateResponse {
         val params = buildJsonObject {
             put("workspace_key", workspaceKey)
@@ -510,6 +511,7 @@ class CmuxWebSocketClient(
             if (cwd != null) put("cwd", cwd)
             if (launch != null) put("launch", launch)
             if (prompt != null) put("prompt", prompt)
+            if (account != null) put("account", account)
             put("mutation_id", mutationId)
         }
         // The Gateway creates the tab, then refreshes the cmux tree before it replies: up to ~9 s.

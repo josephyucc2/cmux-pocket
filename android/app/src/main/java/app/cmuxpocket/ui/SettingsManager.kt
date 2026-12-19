@@ -99,6 +99,11 @@ class SettingsManager(context: Context) {
         }.getOrDefault(emptyList())
         set(value) = prefs.edit().putString(KEY_RECENT_CLAUDE_FOLDERS, json.encodeToString(value)).apply()
 
+    /** Account the last Claude session was started with: "main", "b", "c" or "d". */
+    var lastClaudeAccount: String?
+        get() = prefs.getString(KEY_LAST_CLAUDE_ACCOUNT, null)
+        set(value) = prefs.edit().putString(KEY_LAST_CLAUDE_ACCOUNT, value).apply()
+
     fun isNotifEnabled(kind: app.cmuxpocket.NotifKind): Boolean = prefs.getBoolean(kind.prefKey, kind.defaultOn)
 
     fun setNotifEnabled(kind: app.cmuxpocket.NotifKind, enabled: Boolean) =
@@ -317,6 +322,7 @@ class SettingsManager(context: Context) {
         private const val KEY_ACTIVE_PROFILE = "active_profile_id"
         private const val KEY_DIAGNOSTICS_ENABLED = "diagnostics_enabled"
         private const val KEY_RECENT_CLAUDE_FOLDERS = "recent_claude_folders"
+        private const val KEY_LAST_CLAUDE_ACCOUNT = "last_claude_account"
         private const val KEY_VIBRATE_ON_SESSION_COMPLETE = "vibrate_on_session_complete"
         private const val KEY_NOTIF_WHILE_FOREGROUND = "notif_while_foreground"
         private const val KEY_APP_LANGUAGE = "app_language"

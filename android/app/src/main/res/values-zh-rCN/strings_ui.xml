@@ -258,6 +258,8 @@
 
     <string name="dlg_new_claude_title">新建 Claude 会话</string>
     <string name="dlg_new_claude_desc">在 \'%1$s\' 中新建标签页并启动 Claude</string>
+    <string name="dlg_new_claude_account_label">账号</string>
+    <string name="dlg_new_claude_account_main">主账号</string>
     <string name="dlg_new_claude_folder_label">文件夹</string>
     <string name="dlg_new_claude_folder_placeholder">例如 ~/Desktop/project</string>
     <string name="dlg_new_claude_recent">最近的文件夹</string>

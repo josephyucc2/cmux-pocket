@@ -1095,6 +1095,8 @@ class TerminalViewModel : ViewModel() {
         cwd: String? = null,
         launchClaude: Boolean = false,
         prompt: String? = null,
+        /** "b" / "c" / "d" picks claude-b/c/d; null = main account. Only sent with [launchClaude]. */
+        account: String? = null,
         /** Called once on the main thread: null on success, the exception message on failure. */
         onResult: ((error: String?) -> Unit)? = null
     ) {
@@ -1107,7 +1109,8 @@ class TerminalViewModel : ViewModel() {
             try {
                 _statusMessage.value = if (launchClaude) "Starting Claude..." else "Creating terminal tab..."
                 val resp = wsClient.createSurface(
-                    targetKey, title, mutationId, cwd, if (launchClaude) "claude" else null, prompt
+                    targetKey, title, mutationId, cwd, if (launchClaude) "claude" else null, prompt,
+                    if (launchClaude) account else null
                 )
                 mutationTracker.onRpcSuccess(mutationId, gen)
                 // The tab exists now; a later refresh/focus error must not invite a retry (a second tab).
