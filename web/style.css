@@ -139,7 +139,6 @@ pre.err { color: var(--red); }
 .prompt-opts .opt { text-align: left; }
 button.link { background: none; border: 0; color: var(--primary); padding: 0; margin-bottom: 6px; }
 button:disabled { opacity: 0.5; cursor: default; }
-#download { flex: none; margin: 0 auto 6px; font-size: 12px; color: var(--on-variant); }
 #composer { flex: none; position: relative; display: flex; gap: 8px; align-items: flex-end; padding: 10px 14px 14px;
   border-top: 1px solid var(--divider); background: var(--surface); }
 #composer-input { flex: 1; resize: none; font: inherit; line-height: 1.5; color: var(--on-surface); background: var(--bg);
@@ -228,3 +227,30 @@ dialog#ask, dialog#settings { width: 440px; color: var(--on-surface); background
 .dlg-btns .spacer { flex: 1; }
 #settings-btn { font-size: 17px; padding: 2px 10px; }
 #needs-btn { display: inline-flex; align-items: center; justify-content: center; }
+
+/* ---------- file preview ---------- */
+#preview { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.6); display: flex; align-items: center; justify-content: center; }
+#pv { width: min(1100px, 92vw); height: 88vh; display: flex; flex-direction: column; background: var(--surface);
+  border: 1px solid var(--divider); border-radius: 10px; overflow: hidden; outline: none; }
+#pv-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 14px; border-bottom: 1px solid var(--divider); }
+.pv-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.pv-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.pv-actions { display: flex; gap: 8px; flex: none; }
+.pv-actions button[aria-pressed="true"] { background: var(--primary-container); border-color: var(--primary); }
+.pv-path { flex-basis: 100%; font-size: 12px; word-break: break-all; user-select: text; }
+#pv-banner { flex: none; padding: 5px 14px; font-size: 12px; color: var(--orange); background: var(--surface-variant); border-bottom: 1px solid var(--divider); }
+#pv-load { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 14px; }
+#pv-prog { flex: 1; max-width: 360px; accent-color: var(--primary); }
+#pv-body { flex: 1; min-height: 0; overflow: auto; background: var(--bg); }
+.pv-note { padding: 40px 20px; text-align: center; color: var(--on-variant); }
+.pv-code { position: relative; display: flex; min-width: max-content; font: 13px/20px Consolas, "Cascadia Mono", Menlo, "Microsoft JhengHei UI", monospace; }
+.pv-gutter, .pv-lines { margin: 0; font: inherit; line-height: 20px; }
+.pv-gutter { position: sticky; left: 0; z-index: 1; flex: none; padding: 0 10px; text-align: right; color: var(--on-variant);
+  background: var(--surface); border-right: 1px solid var(--divider); user-select: none; }
+.pv-lines { padding: 0 14px; white-space: pre; tab-size: 4; user-select: text; }
+.pv-hl { position: absolute; left: 0; right: 0; height: 20px; background: rgba(255, 200, 87, 0.2); border-left: 3px solid var(--orange); pointer-events: none; }
+.pv-md { padding: 14px 20px; max-width: 860px; }
+.pv-img { display: block; margin: 0 auto; max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; background: repeating-conic-gradient(#1a1a2b 0 25%, #12121e 0 50%) 0 0 / 16px 16px; }
+.pv-img.actual { max-width: none; max-height: none; cursor: zoom-out; }
+.pv-media { display: block; margin: 20px auto; max-width: 100%; max-height: calc(88vh - 140px); }
+audio.pv-media { width: min(520px, 90%); }

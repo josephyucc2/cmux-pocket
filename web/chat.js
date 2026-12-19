@@ -1,9 +1,10 @@
 // Claude chat view: history + chat.update, Markdown rows, permission menus, composer, mode/model, new-session dialog.
 // Port of android chat/ChatController.kt (state per surface; only the shown surface is live).
-import { renderMarkdown } from './markdown.js';
+import { renderMarkdown, linkifyText } from './markdown.js';
+import { readChunks } from './files.js';
 import {
   agentStatus, statusLabel, mergeChatItems, buildChatRows, dropMatched, composeMessage, canSendNow, composerButtons,
-  downloadablePath, isImagePath, CHAT_IMAGE_PREFIX, realFilePath, toolLabel, modelLabel, MODEL_OPTIONS, EFFORTS,
+  downloadablePath, scanPaths, isImagePath, CHAT_IMAGE_PREFIX, realFilePath, toolLabel, modelLabel, MODEL_OPTIONS, EFFORTS,
   currentModelOption, modelOptionLabel, SLASH_COMMANDS, slashMatches, promptAnswerable, promptFoldKey,
   CLAUDE_ACCOUNTS, normalizeClaudeAccount, pushRecentFolder, claudeCwdCandidates, classifyClaudeStartError, startErrorText,
 } from './chatlogic.js';
@@ -17,7 +18,6 @@ const PAGE_ROWS = 100;
 const ECHO_MS = 2000;
 const PENDING_TIMEOUT_MS = 5 * 60000;
 const ANSWER_GRACE_MS = 15000;
-const READ_CHUNK = 512 * 1024;
 const INVALID_PARAMS = -32602;
 const MODE_UNSUPPORTED = -32041;
 // Claude Code's chat:sendNow chord, one key per call (cmux pastes longer text and drops control keys).
@@ -32,7 +32,7 @@ function el(tag, cls, text) {
 }
 const hasCjk = (s) => /[一-鿿]/.test(s || '');
 
-export function createChat({ rpc, clientId, findSurface, toast, selectSurface, getWorkspaces, getSelected }) {
+export function createChat({ rpc, clientId, findSurface, toast, selectSurface, getWorkspaces, getSelected, preview }) {
   const surfaces = new Map();
   let cur = null, gen = 0, promptTimer = 0, lastStatus = 'unknown';
   const chatOf = (sid) => {
@@ -294,71 +294,17 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
   }
 
   // ---------- files ----------
-  async function readChunks(method, key, value, opts = {}) {
-    const sid = cur;
-    const parts = [];
-    let done = 0, size = -1, mtime, mime = null;
-    for (;;) {
-      const p = { surface_id: sid, [key]: value, offset: done, length: READ_CHUNK, ...opts.extra };
-      const r = await rpc(method, p, 60000);
-      if (typeof r?.size !== 'number') throw new Error('bad reply');
-      // Pieces of a file that changed between reads would not belong together.
-      if (size >= 0 && (r.size !== size || (mtime != null && r.mtime_ns != mtime))) throw new Error('檔案在下載途中變動了');
-      if (size < 0) { mtime = r.mtime_ns; mime = r.mime || null; }
-      size = r.size;
-      if (done >= size) break;
-      const bin = atob(r.data_base64 || '');
-      if (!bin.length || done + bin.length > size) throw new Error('bad chunk');
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      parts.push(bytes);
-      done += bytes.length;
-      opts.progress?.(done, size);
-    }
-    return new Blob(parts, { type: mime || 'application/octet-stream' });
-  }
   // Like Android readFile: the original file first (thumbnail via max_px), else the copy inside the transcript.
-  async function readImage(path) {
-    const nonEmpty = (b) => { if (!b.size) throw new Error('empty image'); return b; };
-    if (!path.startsWith(CHAT_IMAGE_PREFIX)) return nonEmpty(await readChunks('file.read', 'path', path, { extra: { max_px: 640 } }));
+  async function readImage(sid, path) {
+    const read = async (method, key, value, extra) => {
+      const { blob } = await readChunks(rpc, sid, method, key, value, { extra });
+      if (!blob.size) throw new Error('empty image');
+      return blob;
+    };
+    if (!path.startsWith(CHAT_IMAGE_PREFIX)) return read('file.read', 'path', path, { max_px: 640 });
     const [ref, file] = path.slice(CHAT_IMAGE_PREFIX.length).split('|');
-    if (file) try { return nonEmpty(await readChunks('file.read', 'path', file, { extra: { max_px: 640 } })); } catch {}
-    return nonEmpty(await readChunks('chat.image', 'ref', ref));
-  }
-  let downloading = false;
-  async function download(path) {
-    if (downloading) return toast('另一個檔案正在下載');
-    downloading = true;
-    const name = realFilePath(path).split('/').pop() || 'image';
-    const bar = $('download');
-    bar.textContent = '下載中：' + name;
-    bar.classList.remove('hidden');
-    try {
-      let blob;
-      const file = realFilePath(path);
-      const ref = path.startsWith(CHAT_IMAGE_PREFIX) ? path.slice(CHAT_IMAGE_PREFIX.length).split('|')[0] : null;
-      const progress = (d, n) => { bar.textContent = '下載中：' + name + '（' + Math.floor((d * 100) / n) + '%）'; };
-      if (!file) blob = await readChunks('chat.image', 'ref', ref);
-      else {
-        try { blob = await readChunks('file.read', 'path', file, { extra: { download: true }, progress }); }
-        catch (e) { if (!ref) throw e; blob = await readChunks('chat.image', 'ref', ref); } // the copy in the transcript
-      }
-      const url = URL.createObjectURL(blob);
-      const a = el('a');
-      a.href = url;
-      a.download = name;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      bar.textContent = '已下載：' + name;
-    } catch (e) {
-      const m = String(e.message || '');
-      bar.textContent = '下載失敗：' + name + '（' + (/too large/.test(m) ? '檔案太大' : /not accessible|not found/.test(m) ? '無法讀取這個檔案' : hasCjk(m) ? m : '請再試一次') + '）';
-    } finally {
-      downloading = false;
-      setTimeout(() => bar.classList.add('hidden'), 4000);
-    }
+    if (file) try { return await read('file.read', 'path', file, { max_px: 640 }); } catch {}
+    return read('chat.image', 'ref', ref);
   }
 
   // ---------- rendering ----------
@@ -371,18 +317,18 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
   list.addEventListener('scroll', () => { stickBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60; });
   list.addEventListener('click', (ev) => {
     const a = ev.target.closest('a.file-link, button.file-chip');
-    if (a && a.dataset.path) { ev.preventDefault(); download(a.dataset.path); }
+    if (a && a.dataset.path) { ev.preventDefault(); preview.open({ path: a.dataset.path, line: +a.dataset.line || null, sid: cur }); }
   });
 
   function thumb(path) {
     const box = el('button', 'thumb file-chip');
     box.type = 'button';
-    box.title = '下載 ' + (realFilePath(path).split('/').pop() || '圖片');
+    box.title = '預覽 ' + (realFilePath(path).split('/').pop() || '圖片');
     box.dataset.path = path;
     const img = el('img');
     img.alt = '圖片';
     box.append(img);
-    readImage(path).then((b) => { if (box.isConnected) img.src = URL.createObjectURL(b); }, () => { box.replaceChildren(el('span', 'muted small', '無法載入：' + (realFilePath(path).split('/').pop() || '圖片'))); });
+    readImage(cur, path).then((b) => { if (box.isConnected) img.src = URL.createObjectURL(b); }, () => { box.replaceChildren(el('span', 'muted small', '無法載入：' + (realFilePath(path).split('/').pop() || '圖片'))); });
     return box;
   }
   function files(paths) {
@@ -392,11 +338,17 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
       if (isImagePath(p)) { wrap.append(thumb(p)); continue; }
       const b = el('button', 'file-chip', '📄 ' + p.split('/').pop());
       b.type = 'button';
-      b.title = '下載 ' + p;
+      b.title = '預覽 ' + p;
       b.dataset.path = p;
       wrap.append(b);
     }
     return wrap;
+  }
+  // Plain text whose paths are clickable (preview). textContent only: nothing here is HTML.
+  function linked(tag, cls, text) {
+    const e = el(tag, cls);
+    e.append(linkifyText(text, { scan: scanPaths }));
+    return e;
   }
   function toolCard(t, s) {
     const d = el('details', 'tool ' + t.state);
@@ -409,7 +361,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     d.append(sum);
     const body = el('div', 'tool-body');
     if (t.diff && t.diff.lines?.length) {
-      body.append(el('div', 'tool-head', t.input || ''));
+      body.append(linked('div', 'tool-head', t.input || ''));
       const pre = el('pre', 'diff');
       for (const line of t.diff.lines) {
         const c = line === '@' ? 'skip' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : '';
@@ -418,22 +370,22 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
       if (t.diff.more) pre.append(el('span', 'skip', '（還有 ' + t.diff.more + ' 行）'));
       body.append(pre);
     } else if (t.input) {
-      body.append(el('div', 'tool-head', '輸入'), el('pre', '', t.input));
+      body.append(el('div', 'tool-head', '輸入'), linked('pre', '', t.input));
     }
-    if (t.result != null) body.append(el('div', 'tool-head', t.state === 'failed' ? '錯誤' : '結果' + (t.resultLines ? '（' + t.resultLines + ' 行）' : '')), el('pre', t.state === 'failed' ? 'err' : '', t.result));
+    if (t.result != null) body.append(el('div', 'tool-head', t.state === 'failed' ? '錯誤' : '結果' + (t.resultLines ? '（' + t.resultLines + ' 行）' : '')), linked('pre', t.state === 'failed' ? 'err' : '', t.result));
     d.append(body);
     return d;
   }
   function markdown(text) {
     const md = el('div', 'md');
-    md.append(renderMarkdown(text, { pathOf: downloadablePath }));
+    md.append(renderMarkdown(text, { pathOf: downloadablePath, scan: scanPaths }));
     return md;
   }
   function rowNode(row, s) {
     const wrap = el('div', 'row ' + row.type + (row.pending ? ' pending' : ''));
     if (row.type === 'user') {
       const b = el('div', 'bubble');
-      if (row.text) b.append(el('div', 'user-text', row.text));
+      if (row.text) b.append(linked('div', 'user-text', row.text));
       const f = files(row.files);
       if (f) b.append(f);
       if (row.pending) b.append(el('div', 'muted small', '等待 Claude 收下…'));

@@ -173,6 +173,110 @@ export function downloadablePath(raw) {
   return (rooted ? parts.length > 1 || t.includes('.') : NAME_EXT.test(t)) ? t : null;
 }
 
+// ---- plain-text paths (click to preview) ----
+// Extensions that are safe to link when a bare "name.ext" (no folder) shows up in prose.
+const BARE_EXT = new Set(('md markdown txt log json csv tsv yaml yml toml xml html htm css scss js mjs cjs ts tsx jsx py rs kt kts swift go java c h cpp hpp cc cs rb php sh zsh bash ini cfg conf lua sql ' +
+  'png jpg jpeg gif webp bmp svg ico pdf mp4 m4v mov webm mp3 wav m4a ogg zip').split(' '));
+const DOTLESS = /^(Makefile|Dockerfile|Gemfile|Rakefile|Procfile|Jenkinsfile|Vagrantfile|LICENSE|README|CHANGELOG)$/;
+const FRAMEWORK_JS = /^(node|next|nuxt|vue|react|express|three|d3|chart|p5|pixi|ember|angular|socket|alpine|nest|deno|bun)\.js$/i;
+const HOST_DIR = /^[a-z0-9-]+\.(com|org|net|io|dev|app|ai|co|tw|cn|jp)$/i;
+const CJK_RUN = /^[\u{3400}-\u{9fff}\u{3040}-\u{30ff}]+/u;
+const LINE_AFTER = /^:(\d+)(?::(\d+))?/;
+
+// One whitespace/punctuation-delimited token -> {from, to} (offsets inside the token) of its path, or null.
+function pathInToken(tok) {
+  if (tok.length > 500) return null; // not prose (base64 blob, minified line); also keeps the scan linear
+  let from = 0;
+  while (tok[from] === '*') from++;
+  const lead = CJK_RUN.exec(tok.slice(from));
+  if (lead) {
+    const rest = tok.slice(from + lead[0].length);
+    // Prose glued to the path ("請看/Users/a.ts", "修改了src/a.ts") is cut off; a CJK folder ("關卡/設計.md") is kept.
+    if (/^(~\/|\/[\x21-\x7e]|[A-Za-z0-9_.][^/]*\/)/.test(rest)) from += lead[0].length;
+  }
+  const s = tok.slice(from).replace(/[.*]+$/, '');
+  if (!s || s.includes('*') || s.includes('://') || '-@'.includes(s[0])) return null;
+  const rooted = s.startsWith('/') || s.startsWith('~/');
+  // The path ends at the last ".ext" that is followed by nothing or by non-ASCII (CJK text glued to it): "a.test.ts已修改".
+  let end = -1;
+  for (const m of s.matchAll(/\.[A-Za-z0-9]{1,10}/g)) {
+    const e = m.index + m[0].length;
+    if (/[A-Za-z]/.test(m[0]) && !s.slice(e).includes('/') && (e === s.length || s.charCodeAt(e) > 127)) end = e;
+  }
+  const slash = s.includes('/');
+  if (end < 0) {
+    // Folder-less names like Makefile only count when a folder is given.
+    if (!(slash && DOTLESS.test(s.slice(s.lastIndexOf('/') + 1)))) return null;
+    end = s.length;
+  }
+  const p = s.slice(0, end);
+  const parts = p.split('/').filter(Boolean);
+  const base = parts[parts.length - 1] || '';
+  if (!base || base.startsWith('.') || (base.includes('.') && !base.slice(0, base.lastIndexOf('.')))) return null;
+  if (parts.some((x) => x.startsWith('.') && x !== '.' && x !== '..')) return null; // hidden files are never served
+  if (!rooted) {
+    if (slash ? HOST_DIR.test(parts[0]) : !BARE_EXT.has(base.slice(base.lastIndexOf('.') + 1).toLowerCase()) || FRAMEWORK_JS.test(base)) return null;
+  }
+  return { from, to: from + end };
+}
+
+/**
+ * Paths in plain text: [{start, end, path, line, col}] where start..end covers the path and an optional
+ * ":line[:col]" (what the user sees as the link) and path is without the suffix. Absolute, "~/" and relative
+ * paths with an extension (relative: a folder or a well-known extension, so "e.g." / "Node.js" are not files).
+ * Not paths: URLs, slash commands, "feat/chat-tab", hidden files.
+ */
+export function scanPaths(text) {
+  const out = [];
+  if (!text || !/[./]/.test(text)) return out;
+  const clean = text.replace(URL_RE, blank);
+  for (const m of clean.matchAll(TOKEN_RE)) {
+    const r = pathInToken(m[0]);
+    if (!r) continue;
+    const start = m.index + r.from;
+    const end = m.index + r.to;
+    const hit = { start, end, path: text.slice(start, end), line: null, col: null };
+    const suffix = LINE_AFTER.exec(clean.slice(end));
+    if (suffix) { hit.line = +suffix[1]; hit.col = suffix[2] ? +suffix[2] : null; hit.end = end + suffix[0].length; }
+    out.push(hit);
+  }
+  return out;
+}
+
+/**
+ * The path under a terminal cell. rows: arrays of cells ({ch, width}); line/col: the clicked cell. A row whose last
+ * cell is filled hard-wraps onto the next row (which may be indented), so rows are joined before scanning.
+ * -> {path, line, col} | null.
+ */
+export function pathAtCell(rows, line, col, columns = rows[line] ? rows[line].length : 0) {
+  // A full row only continues onto the next one when its last word looks like a path (a "─────" rule does not).
+  const filled = (r) => {
+    const row = rows[r];
+    if (!row) return false;
+    let c = Math.min(columns, row.length) - 1;
+    while (c > 0 && row[c].width === 0) c--; // second half of a wide character
+    if (c < 0 || row[c].ch === ' ' || row[c].ch === '') return false;
+    let w = '';
+    for (let i = c; i >= 0 && row[i].ch !== ' '; i--) w = row[i].ch + w;
+    return w.includes('/');
+  };
+  let first = line, last = line;
+  while (first > 0 && line - first < 6 && filled(first - 1)) first--;
+  while (last + 1 < rows.length && last - line < 6 && filled(last)) last++;
+  let s = '', at = -1;
+  for (let r = first; r <= last; r++) {
+    const row = rows[r] || [];
+    let c = 0;
+    if (r > first) while (c < 8 && row[c] && row[c].ch === ' ') c++; // continuation indent
+    for (; c < columns && c < row.length; c++) {
+      if (r === line && c <= col) at = row[c].ch === '' ? s.length - 1 : s.length + row[c].ch.length - 1; // last character at or before the click
+      s += row[c].ch;
+    }
+  }
+  const hit = scanPaths(s).find((h) => h.start <= at && at < h.end);
+  return hit ? { path: hit.path, line: hit.line, col: hit.col } : null;
+}
+
 // ---- rows ----
 export function buildChatRows(items, status, pending) {
   const known = items.filter((i) => KNOWN_KINDS.has(i.kind));

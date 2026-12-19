@@ -1,6 +1,7 @@
 import { TerminalView } from './term.js';
 import { attachInput } from './input.js';
 import { createChat } from './chat.js';
+import { createPreview } from './preview.js';
 import { defaultChatMode } from './chatlogic.js';
 import { initDialog, confirmDialog, promptDialog } from './dialog.js';
 import { createUsage } from './usage.js';
@@ -22,7 +23,7 @@ view.setZoom(settings.zoom);
 const state = { status: 'idle', selected: null, workspaces: [], view: 'terminal', compression: null, binaryFrames: 0 };
 window.__pocket = {
   get view() { return view; }, get state() { return state; }, get chat() { return chat; },
-  get needs() { return needs; }, get settings() { return settings; },
+  get needs() { return needs; }, get settings() { return settings; }, get preview() { return preview; },
 };
 // Compression Streams 'deflate' is zlib, what the gateway sends (session.rs encode).
 const canInflate = (() => { try { new DecompressionStream('deflate'); return true; } catch { return false; } })();
@@ -434,7 +435,13 @@ attachInput($('kbd'), {
     rpc('mobile.terminal.input', { surface_id: state.selected, text, input_kind: kind, client_id: clientId }).catch(() => {});
   },
 });
-$('term').addEventListener('mousedown', () => setTimeout(() => $('kbd').focus(), 0));
+$('term').addEventListener('mousedown', () => setTimeout(() => { if (!preview.isOpen()) $('kbd').focus(); }, 0));
+// Ctrl+click on a path in the grid opens the preview; file.read needs a Claude session on the tab.
+view.onPathClick = ({ path, line }) => {
+  const sid = state.selected, s = sid && findSurface(sid);
+  if (!s || s.agent_kind !== 'claude') return toast('這個分頁不能預覽檔案');
+  preview.open({ path, line, sid });
+};
 $('pill').onclick = () => { view.scrollToBottom(); updatePill(); $('kbd').focus(); };
 
 // wheel: local scrollback first, otherwise coalesced host scroll like Android's scrollTerminal
@@ -517,8 +524,9 @@ $('term').addEventListener('contextmenu', async (ev) => {
 
 window.addEventListener('resize', () => { view.fit(); placeKbd(); });
 
+const preview = createPreview({ rpc, toast });
 const chat = createChat({
-  rpc, clientId, findSurface, toast,
+  rpc, clientId, findSurface, toast, preview,
   selectSurface,
   getWorkspaces: () => state.workspaces,
   getSelected: () => state.selected,

@@ -1,4 +1,5 @@
 // Terminal engine (port of RenderGridStateEngine.kt) + canvas renderer. No DOM at import time.
+import { pathAtCell } from './chatlogic.js';
 const MAX_SCROLLBACK = 500;
 const DEF_FG = "#D4D4D4", DEF_BG = "#1E1E1E";
 const FONT = '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", monospace';
@@ -174,10 +175,15 @@ export class TerminalView {
     this._sel = null; // {anchor, focus} in absolute lines
     this._anchor = null; // set while the primary button is down
     this.onSelectionChange = null;
+    this.onPathClick = null; // ({path, line, col}) on Ctrl+click over a path
     const cv = this.canvas;
     const line = (ev) => { const p = this.cellAt(ev.clientX, ev.clientY); return { line: this.engine.scrollback.length - this.scrollOffset + p.row, col: p.col }; };
     cv.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
+      if (ev.ctrlKey && this.onPathClick) {
+        const hit = this.pathAt(line(ev));
+        if (hit) { ev.preventDefault(); this.onPathClick(hit); return; }
+      }
       this.clearSelection();
       this._anchor = line(ev);
       cv.setPointerCapture?.(ev.pointerId);
@@ -198,6 +204,12 @@ export class TerminalView {
   }
 
   get hasSelection() { return !!this._sel; }
+
+  // The file path under an absolute cell {line, col} (scrollback + screen), joined across wrapped rows.
+  pathAt(p) {
+    const e = this.engine;
+    return pathAtCell([...e.scrollback, ...e.grid], p.line, p.col, e.columns);
+  }
 
   clearSelection() {
     if (!this._sel) return;

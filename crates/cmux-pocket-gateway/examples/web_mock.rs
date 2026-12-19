@@ -41,6 +41,7 @@ fn rich_frame() -> RenderGridFrame {
         (7, 7, "inverse"),
         (9, 0, "繁體中文測試：你好，世界 😀 end"),
         (11, 0, "scroll up with the wheel: 250 lines of history"),
+        (12, 0, "see src/not-claude.ts:3 for details"),
         (13, 2, "❯ "),
     ]);
     // Scrollback rows are indexed oldest-first.
@@ -138,14 +139,70 @@ fn tool(id: &str, name: &str, input: Value) -> Value {
     json!({"type":"tool_use","id":id,"name":name,"input":input})
 }
 
-fn idle_screen(hint: &str) -> String {
+/// Byte index where `s` reaches `cols` display columns (or its end).
+fn split_at_cols(s: &str, cols: usize) -> usize {
+    let mut w = 0;
+    for (i, c) in s.char_indices() {
+        w += display_cell_width(&c.to_string());
+        if w > cols {
+            return i;
+        }
+    }
+    s.len()
+}
+
+/// Two path-bearing rows near the top of every fake Claude screen; the long one is hard-wrapped at column 80
+/// (next row starts at column 0, no indent) the way a real terminal wraps it.
+fn preview_rows(project: &Path) -> String {
+    let long = format!("  → {}/docs/wrap/this-is-a-deliberately-long-directory-name/another-long-segment-name/wrapped-sample.txt", project.display());
+    // The mock's tmp dir makes it ~170 columns, so it takes three rows.
+    let (mut rest, mut rows) = (long.as_str(), Vec::new());
+    while !rest.is_empty() {
+        let at = split_at_cols(rest, 80);
+        rows.push(&rest[..at]);
+        rest = &rest[at..];
+    }
+    format!("  已寫入 src/preview-sample.ts:12 (relative)\n{}", rows.join("\n"))
+}
+
+fn idle_screen(hint: &str, project: &Path) -> String {
     let rule = "─".repeat(80);
-    format!("● 準備好了，請說明下一步。\n\n{rule}\n❯ \n{rule}\n  {hint}")
+    format!("● 準備好了，請說明下一步。\n{}\n\n{rule}\n❯ \n{rule}\n  {hint}", preview_rows(project))
+}
+
+/// Terminal grid for a Claude-surface screen text (rows clipped to 80 columns), so the web terminal view shows it.
+fn screen_frame(surface_id: &str, text: &str) -> RenderGridFrame {
+    let lines: Vec<&str> = text.lines().take(24).collect();
+    let rows: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty())
+        .map(|(i, l)| {
+            let l = &l[..split_at_cols(l, 80)];
+            json!({"row": i, "column": 0, "style_id": 0, "text": l, "cell_width": display_cell_width(l)})
+        })
+        .collect();
+    let cursor = lines.iter().position(|l| l.starts_with("❯ ")).unwrap_or(0);
+    serde_json::from_value(json!({
+        "format": "cmux.render-grid.v1", "surface_id": surface_id, "state_seq": 1,
+        "render_epoch": "web-mock-claude", "render_revision": 1,
+        "columns": 80, "rows": 24, "full": true,
+        "cursor": {"row": cursor, "column": 2, "visible": true, "style": "block", "blinking": false},
+        "styles": [{"id":0,"foreground":"#D4D4D4","background":"#1E1E1E"}], "row_spans": rows, "active_screen": "primary",
+        "terminal_background": "#1E1E1E", "terminal_foreground": "#D4D4D4"
+    }))
+    .expect("screen frame")
+}
+
+fn show_screen(backend: &MockCmuxBackend, surface_id: &str, text: &str) {
+    backend.set_screen_text(surface_id, text);
+    backend.set_frame_override(surface_id, Some(screen_frame(surface_id, text)));
 }
 
 fn permission_screen(project: &Path) -> String {
     format!(
-        "{}\n Bash command\n\n   rm -rf build/sprite-cache\n   刪除暫存的 sprite 快取\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for rm commands in\n      {}\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel · Tab to amend",
+        "{}\n{}\n Bash command\n\n   rm -rf build/sprite-cache\n   刪除暫存的 sprite 快取\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for rm commands in\n      {}\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel · Tab to amend",
+        preview_rows(project),
         "─".repeat(140), // wider than the longest line, or menu.rs finds no top border
         project.display()
     )
@@ -244,6 +301,15 @@ fn seed_latest(t: &mut Transcript, project: &Path) {
     t.assistant(vec![text("貼圖是 1x1 的佔位圖，正式版要換成 256x256。")]);
     t.user("再做一個 XSS 安全測試，用純文字回我");
     t.assistant(vec![text(HOSTILE_REPLY)]);
+
+    // File-preview turn: 6 transcript items (user, Read call, result, Bash call, result, final text with plain paths).
+    let p = project.display();
+    t.user(&format!("請看 {p}/docs/notes.md 還有 {p}/src/preview-sample.ts:12 ，順便看 docs/notes.md"));
+    t.assistant(vec![tool("toolu_prev1", "Read", json!({"file_path": project.join("src/preview-sample.ts")}))]);
+    t.result("toolu_prev1", &format!("// preview sample\nconfig: {p}/data/config.json"), false);
+    t.assistant(vec![tool("toolu_prev2", "Bash", json!({"description":"看 log 大小","command": format!("ls -l {p}/logs/big.log")}))]);
+    t.result("toolu_prev2", &format!("-rw-r--r--  1 me  staff  1500000 Dec 19 10:00 {p}/logs/big.log"), false);
+    t.assistant(vec![text(&format!("檔案都整理好了：\n\n- 程式：{p}/src/preview-sample.ts:12:5\n- 文件：{p}/docs/notes.md\n- 設計：{p}/docs/設計文件-關卡.md\n- 設定：請打開{p}/data/config.json。\n- 圖片：{p}/assets/pixel.png\n- SVG：{p}/assets/evil.svg\n- 影片：{p}/media/clip.webm\n- 影片 mp4：{p}/media/clip.mp4\n- 音訊：{p}/media/tone.mp3\n- 大 log：{p}/logs/big.log\n- 二進位：{p}/bin/blob.bin\n- 不存在：{p}/docs/missing-file.txt\n\n相對路徑也可以：`src/preview-sample.ts:12`，或直接寫 docs/notes.md 也行。\n\n不是路徑：https://example.com/a/b.html 、/clear 、feat/chat-tab 。"))]);
 }
 
 const ANDROID_UUID: &str = "22222222-3333-4444-8555-666666666666";
@@ -330,12 +396,28 @@ fn write_usage_fixtures(tmp: &Path, home: &Path) -> (PathBuf, PathBuf) {
 /// Builds the project dir, the Claude config dir and the Claude surface; returns the surface id.
 async fn setup_claude(backend: &MockCmuxBackend, tmp: &Path) -> (String, PathBuf, PathBuf) {
     let project = tmp.join("project");
-    for d in ["docs", "assets", "src"] {
+    for d in ["docs", "assets", "src", "logs", "data", "media", "bin", "docs/wrap/this-is-a-deliberately-long-directory-name/another-long-segment-name"] {
         std::fs::create_dir_all(project.join(d)).expect("project dir");
     }
     std::fs::write(project.join("docs/level-design.md"), "# 關卡設計\n\n## Boss 房\n\n- 三個階段：掃擊、召喚、狂暴\n- 貼圖：`assets/boss.png`\n\n## 圖集\n\n每關一張圖集，最大 2048x2048。\n").unwrap();
     std::fs::write(project.join("assets/boss.png"), base64::engine::general_purpose::STANDARD.decode(PNG_B64).unwrap()).unwrap();
     std::fs::write(project.join("src/LevelEditor.ts"), "export class LevelEditor {\n  load(path: string) {}\n  save() {}\n}\n").unwrap();
+
+    // Files for the web client's file-preview tests (docs/missing-file.txt must stay absent).
+    let w = |rel: &str, bytes: &[u8]| std::fs::write(project.join(rel), bytes).unwrap();
+    w("src/preview-sample.ts", "// preview sample\n// Small TypeScript file used by the web client preview tests.\n\nexport interface Player {\n  name: string;\n  hp: number;\n  position: { x: number; y: number };\n}\n\nconst GRAVITY = 9.8;\n\n// TARGET LINE 12\nexport function applyGravity(p: Player, dt: number): Player {\n  return { ...p, position: { x: p.position.x, y: p.position.y - GRAVITY * dt } };\n}\n\nexport function heal(p: Player, amount: number): Player {\n  return { ...p, hp: Math.min(100, p.hp + amount) };\n}\n\nexport class Party {\n  private members: Player[] = [];\n\n  add(p: Player): void {\n    this.members.push(p);\n  }\n\n  alive(): Player[] {\n    return this.members.filter((m) => m.hp > 0);\n  }\n\n  totalHp(): number {\n    return this.members.reduce((sum, m) => sum + m.hp, 0);\n  }\n}\n\nexport const demo = new Party();\ndemo.add({ name: '勇者', hp: 80, position: { x: 0, y: 10 } });\ndemo.add({ name: '法師', hp: 55, position: { x: 2, y: 10 } });\nconsole.log(demo.totalHp());\n".as_bytes());
+    let big: String = (1..=25000).map(|n| format!("log line {n:06} 2026-12-19 10:00:00 INFO job finished ok 完成\n")).collect();
+    w("logs/big.log", big.as_bytes());
+    w("docs/notes.md", "# 預覽筆記\n\n- 第一項\n- 第二項，有 **粗體** 字\n\n```ts\nconst answer = 42;\n```\n".as_bytes());
+    w("data/config.json", br#"{"name":"mock","version":"1.0","items":[1,2,3],"nested":{"a":true}}"#);
+    w("assets/pixel.png", include_bytes!("../../../web/tests/fixtures/sample.png"));
+    w("assets/evil.svg", br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#3a7"/><script>window.__svgRan = true; document.title = 'PWNED';</script></svg>"##);
+    w("media/clip.webm", include_bytes!("../../../web/tests/fixtures/sample.webm"));
+    w("media/clip.mp4", include_bytes!("../../../web/tests/fixtures/sample.mp4"));
+    w("media/tone.mp3", include_bytes!("../../../web/tests/fixtures/sample.mp3"));
+    w("bin/blob.bin", &(0..1024).map(|i| (i % 256) as u8).collect::<Vec<u8>>());
+    w("docs/設計文件-關卡.md", "# 關卡設計文件\n\n這是中文檔名的測試。\n".as_bytes());
+    w("docs/wrap/this-is-a-deliberately-long-directory-name/another-long-segment-name/wrapped-sample.txt", b"wrapped path ok\n");
 
     let cfg = tmp.join("claude");
     std::fs::create_dir_all(cfg.join("projects/-mock-project")).unwrap();
@@ -362,8 +444,8 @@ async fn setup_claude(backend: &MockCmuxBackend, tmp: &Path) -> (String, PathBuf
     }));
     // Starts in accept_edits; each Shift+Tab shows the next screen.
     let hints = ["⏸ plan mode on", "⏵⏵ auto mode on", "⏸ manual mode on", "⏵⏵ accept edits on"];
-    backend.set_shift_tab_screens(hints.iter().map(|h| idle_screen(&format!("{h} (shift+tab to cycle)"))).collect());
-    backend.set_screen_text(&surface.id, &idle_screen("⏵⏵ accept edits on (shift+tab to cycle)"));
+    backend.set_shift_tab_screens(hints.iter().map(|h| idle_screen(&format!("{h} (shift+tab to cycle)"), &project)).collect());
+    show_screen(backend, &surface.id, &idle_screen("⏵⏵ accept edits on (shift+tab to cycle)", &project));
     (surface.id, project, path)
 }
 
@@ -408,7 +490,7 @@ async fn fake_claude(backend: Arc<MockCmuxBackend>, gateway: Arc<CmuxGateway>, n
             }
             phase = match (std::mem::replace(&mut phase, Phase::Idle), input.as_str()) {
                 (Phase::Menu(saved), d @ ("1" | "2" | "3")) => {
-                    backend.set_screen_text(&surface, &saved);
+                    show_screen(&backend, &surface, &saved);
                     let reply = if d == "3" {
                         t.result("toolu_menu", "The user doesn't want to proceed with this tool use. The tool use was rejected.", true);
                         "好的，我不會刪除快取。要換個方式清理嗎？"
@@ -451,7 +533,7 @@ async fn fake_claude(backend: Arc<MockCmuxBackend>, gateway: Arc<CmuxGateway>, n
                     tool("toolu_menu", "Bash", json!({"description":"刪除暫存的 sprite 快取","command":"rm -rf build/sprite-cache"})),
                 ]);
                 let saved = backend.read_screen_text(&surface, 120).await.unwrap_or_default();
-                backend.set_screen_text(&surface, &permission_screen(&project));
+                show_screen(&backend, &surface, &permission_screen(&project));
                 set_life(&backend, agent_lifecycle::NEEDS_INPUT);
                 needs.set_waiting(true);
                 phase = Phase::Menu(saved);

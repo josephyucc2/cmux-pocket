@@ -26,6 +26,8 @@ static FILES: &[(&str, &str, &[u8])] = &[
     ("/web/usage.js", JS, include_bytes!("../../../web/usage.js")),
     ("/web/needsme.js", JS, include_bytes!("../../../web/needsme.js")),
     ("/web/settings.js", JS, include_bytes!("../../../web/settings.js")),
+    ("/web/preview.js", JS, include_bytes!("../../../web/preview.js")),
+    ("/web/files.js", JS, include_bytes!("../../../web/files.js")),
 ];
 
 const HEAD_MAX: usize = 8 * 1024;
@@ -35,7 +37,7 @@ const COMMON_HEADERS: &str = "Cache-Control: no-cache\r\n\
 X-Content-Type-Options: nosniff\r\n\
 Referrer-Policy: no-referrer\r\n\
 X-Frame-Options: DENY\r\n\
-Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'\r\n\
+Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'\r\n\
 Connection: close\r\n";
 
 /// Peeks the request head. Returns true when it was a plain HTTP request and has been answered

@@ -58,7 +58,6 @@
         <div id="chat-list"></div>
         <div id="chat-empty" class="hidden"></div>
         <div id="chat-prompt" class="hidden" role="alertdialog" aria-label="Claude 在等你選擇"></div>
-        <div id="download" class="hidden" role="status"></div>
         <div id="composer">
           <div id="slash-menu" class="hidden" role="listbox"></div>
           <textarea id="composer-input" rows="3" aria-label="訊息" spellcheck="false"></textarea>
@@ -82,6 +81,23 @@
     </div>
   </div>
 </section>
+<div id="preview" class="hidden">
+  <section id="pv" role="dialog" aria-modal="true" aria-label="檔案預覽" tabindex="-1">
+    <header id="pv-head">
+      <div class="pv-title"><strong id="pv-name"></strong><span id="pv-size" class="muted"></span></div>
+      <div class="pv-actions">
+        <button id="pv-raw" type="button" class="hidden" aria-pressed="false">原始碼</button>
+        <button id="pv-copy" type="button" title="複製完整路徑">複製路徑</button>
+        <button id="pv-download" type="button" class="primary">下載</button>
+        <button id="pv-close" type="button" aria-label="關閉" title="關閉（Esc）">✕</button>
+      </div>
+      <div id="pv-path" class="pv-path muted"></div>
+    </header>
+    <div id="pv-banner" class="hidden"></div>
+    <div id="pv-load" class="hidden"><progress id="pv-prog" max="100" value="0"></progress><span id="pv-pct" class="muted small"></span></div>
+    <div id="pv-body"></div>
+  </section>
+</div>
 <dialog id="new-claude" aria-labelledby="nc-title">
   <form id="nc-form" method="dialog">
     <h2 id="nc-title">新增 Claude 對話</h2>

@@ -52,12 +52,33 @@ const startsBlock = (lines, i) =>
   isFence(lines[i]) || HEAD.test(lines[i]) || isHr(lines[i]) || /^ {0,3}>/.test(lines[i]) ||
   LI.test(lines[i]) || isTableAt(lines, i);
 
-function fileLink(doc, path) {
+function fileLink(doc, path, line) {
   const a = doc.createElement('a');
   a.className = 'file-link';
   a.setAttribute('href', '#');
   a.setAttribute('data-path', path);
+  if (line) a.setAttribute('data-line', String(line));
   return a;
+}
+// "src/a.ts:12:5" -> 12
+const lineOf = (raw) => { const m = /:(\d+)(?::\d+)?\s*$/.exec(raw); return m ? +m[1] : null; };
+
+// Text with the paths that scan() finds turned into file links (a.file-link[data-path][data-line]).
+function appendLinked(doc, parent, text, scan) {
+  let at = 0;
+  for (const h of scan ? scan(text) : []) {
+    if (h.start > at) parent.appendChild(doc.createTextNode(text.slice(at, h.start)));
+    const a = fileLink(doc, h.path, h.line);
+    a.appendChild(doc.createTextNode(text.slice(h.start, h.end)));
+    parent.appendChild(a);
+    at = h.end;
+  }
+  if (at < text.length) parent.appendChild(doc.createTextNode(text.slice(at)));
+}
+export function linkifyText(text, { doc = globalThis.document, scan } = {}) {
+  const frag = doc.createDocumentFragment();
+  appendLinked(doc, frag, String(text ?? ''), scan);
+  return frag;
 }
 
 function inline(src, parent, ctx, inA = false, depth = 0) {
@@ -70,7 +91,7 @@ function inline(src, parent, ctx, inA = false, depth = 0) {
     if (!buf) return;
     buf.split('\n').forEach((p, k) => {
       if (k) parent.appendChild(doc.createElement('br'));
-      if (p) parent.appendChild(doc.createTextNode(p));
+      if (p) appendLinked(doc, parent, p, inA ? null : ctx.scan);
     });
     buf = '';
   };
@@ -158,7 +179,7 @@ function inline(src, parent, ctx, inA = false, depth = 0) {
       const code = doc.createElement('code');
       code.textContent = content;
       if (typeof path === 'string' && !inA) {
-        const a = fileLink(doc, path);
+        const a = fileLink(doc, path, lineOf(content));
         a.appendChild(code);
         parent.appendChild(a);
       } else parent.appendChild(code);
@@ -190,7 +211,7 @@ function inline(src, parent, ctx, inA = false, depth = 0) {
       flush();
       const path = ctx.pathOf && ctx.pathOf(L.url);
       if (typeof path === 'string') {
-        const a = fileLink(doc, path);
+        const a = fileLink(doc, path, lineOf(L.url));
         inline(L.label, a, ctx, true, depth + 1);
         parent.appendChild(a);
       } else inline(L.label, parent, ctx, inA, depth + 1);
@@ -347,6 +368,6 @@ export function renderMarkdown(text, opts = {}) {
   const doc = opts.doc || globalThis.document;
   const frag = doc.createDocumentFragment();
   const lines = String(text ?? '').split(/\r?\n/).map((l) => l.replace(/^\t+/, (t) => '    '.repeat(t.length)));
-  blocks(lines, frag, { doc, pathOf: opts.pathOf });
+  blocks(lines, frag, { doc, pathOf: opts.pathOf, scan: opts.scan });
   return frag;
 }

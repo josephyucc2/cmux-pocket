@@ -40,7 +40,7 @@ try {
   const page = (await (await fetch("http://127.0.0.1:" + CDP + "/json/list")).json()).find((t) => t.type === "page");
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  let n = 0; const waits = new Map(); const errors = [];
+  let n = 0; const waits = new Map(); const errors = globalThis.__errors = [];
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); }
@@ -206,10 +206,154 @@ try {
   check("tool card expands", await until("[...document.querySelectorAll('#chat-list details.tool[open] .tool-body pre')].some(p => p.textContent.length > 0)"));
   await sleep(200);
   await shot("11-chat-tool-expanded");
-  // download a file link through file.read (download: true)
+  // ---------- file preview (click a path -> in-page preview + download) ----------
   await js("window.__downloads = []; window.__blobs = {}; window.__oc = URL.createObjectURL; URL.createObjectURL = (b) => { const u = window.__oc.call(URL, b); window.__blobs[u] = b; return u; }; HTMLAnchorElement.prototype.click = function () { if (this.download) window.__downloads.push({name: this.download, href: this.href}); }; true");
-  await js("(() => { const a = [...document.querySelectorAll('#chat-list a.file-link')].find(x => x.dataset.path.endsWith('level-design.md')); a.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); return true; })()");
-  check("file link downloads", await until("window.__downloads.some(d => d.name === 'level-design.md')") && (await js("window.__blobs[window.__downloads[0].href].text()")).length > 20 && await js(sentFor(".some(m=>m.method==='file.read' && m.params.download===true)")));
+  await js("window.__rev = []; const r0 = URL.revokeObjectURL; URL.revokeObjectURL = function (u) { window.__rev.push(u); return r0.call(URL, u); }; true");
+  const pvOpen = "!document.getElementById('preview').classList.contains('hidden')";
+  const pvShut = "document.getElementById('preview').classList.contains('hidden')";
+  const reads = () => js(sentFor(".filter(m=>m.method==='file.read').length"));
+  const readsOf = (name) => js(sentFor(".filter(m=>m.method==='file.read' && m.params.path.endsWith(" + JSON.stringify(name) + ")).map(m=>[m.params.offset,m.params.length,m.params.download])"));
+  const linkSel = (end, line) => "[...document.querySelectorAll('#chat-list a.file-link')].filter(a => a.dataset.path.endsWith(" + JSON.stringify(end) + ")" + (line ? " && a.dataset.line===" + JSON.stringify(String(line)) : "") + ").pop()";
+  const clickLink = (end, line) => js("(() => { const a = " + linkSel(end, line) + "; a.scrollIntoView({block: 'center'}); a.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); return true; })()");
+  const closeEsc = async () => { await key("Escape", "Escape", 27); return until(pvShut); };
+  const pvText = (id) => js("document.getElementById('" + id + "').textContent");
+  const chatTop = () => js("document.getElementById('chat-list').scrollTop");
+  const project = (await js("(" + linkSel("/src/preview-sample.ts") + ").dataset.path")).replace("/src/preview-sample.ts", "");
+
+  // plain-text paths are links in assistant text, the user bubble and tool cards; URLs / commands are not
+  const links = await js("(() => { const p = [...document.querySelectorAll('#chat-list a.file-link')].map(a => [a.dataset.path, a.dataset.line || null, a.textContent]); const u = [...document.querySelectorAll('#chat-list .row.user a.file-link')].map(a => a.dataset.path); const t = [...document.querySelectorAll('#chat-list details.tool a.file-link')].map(a => a.dataset.path); return {p, u, t}; })()");
+  const has = (end, line) => links.p.some(([p, l]) => p.endsWith(end) && (line === undefined || l === String(line)));
+  check("plain-text paths in assistant text are links (:line, CJK, glued CJK, relative)", has("/src/preview-sample.ts", 12) && has("/docs/設計文件-關卡.md") && has("/data/config.json") && has("/logs/big.log") && has("/media/clip.webm") && links.p.some(([p, l, t]) => p === "src/preview-sample.ts" && l === "12") && links.p.some(([p]) => p === "docs/notes.md") && links.p.some(([p, , t]) => p.endsWith("/src/preview-sample.ts") && t.endsWith(":12:5")), links.p.slice(-20));
+  check("URLs, /clear and feat/chat-tab are not links", !links.p.some(([p]) => /example\.com|^\/clear$|feat\/chat-tab/.test(p)));
+  check("paths in the user bubble and in tool card input + output are links", links.u.some((p) => p.endsWith("/docs/notes.md")) && links.u.some((p) => p.endsWith("/src/preview-sample.ts")) && links.t.some((p) => p.endsWith("/data/config.json")) && links.t.some((p) => p.endsWith("/logs/big.log")), links);
+
+  // text file, scrolled/highlighted line, header, chat scroll kept
+  await js("{ const l = document.getElementById('chat-list'); l.scrollTop = l.scrollHeight; } true");
+  await clickLink("/src/preview-sample.ts", 12);
+  const top0 = await chatTop();
+  check("click opens the preview (no download)", await until(pvOpen + " && document.querySelectorAll('#pv-body .pv-lines').length===1") && (await js("window.__downloads.length")) === 0, await js("document.getElementById('preview').className + ' | ' + document.getElementById('pv-body').textContent.slice(0, 200) + ' | ' + document.getElementById('pv-name').textContent"));  const pv1 = await js("(() => { const h = document.querySelector('#pv-body .pv-hl'), b = document.getElementById('pv-body'), l = document.querySelector('#pv-body .pv-lines').textContent.split('\\n'); const hr = h && h.getBoundingClientRect(), br = b.getBoundingClientRect(); return {line: h && h.dataset.line, text: l[11], visible: !!hr && hr.top >= br.top && hr.bottom <= br.bottom, gutter: document.querySelector('#pv-body .pv-gutter').textContent.split('\\n').slice(0, 3), name: document.getElementById('pv-name').textContent, path: document.getElementById('pv-path').textContent, size: document.getElementById('pv-size').textContent, dl: document.getElementById('pv-download').textContent, close: !!document.getElementById('pv-close'), copy: !!document.getElementById('pv-copy')}; })()");
+  check("text preview: line numbers, :12 highlighted + visible, header name/path/size/下載/✕", pv1.line === "12" && pv1.text === "// TARGET LINE 12" && pv1.visible && pv1.gutter.join() === "1,2,3" && pv1.name === "preview-sample.ts" && pv1.path.endsWith("/src/preview-sample.ts") && /^\d+(\.\d)? (B|KB)$/.test(pv1.size) && pv1.dl === "下載" && pv1.close && pv1.copy, pv1);
+  check("text preview read with download:true, offset/length (first 1 MB only)", JSON.stringify(await readsOf("preview-sample.ts")) === JSON.stringify([[0, 1048576, true]]), await readsOf("preview-sample.ts"));
+  await shot("31-preview-text");
+  // copy path
+  await js("window.__clip.length = 0; true");
+  await js("document.getElementById('pv-copy').click(); true");
+  check("copy path button copies the full path", await until("window.__clip.length===1 && window.__clip[0].endsWith('/src/preview-sample.ts') && window.__clip[0].startsWith('/')"), await js("window.__clip"));
+  // key presses while the panel is up must not reach the terminal / composer
+  const inBefore = await js(sent + ".filter(m=>m.method==='mobile.terminal.input').length");
+  await key("x", "KeyX", 88, 0, "x");
+  check("typing while the preview is up sends nothing", (await js(sent + ".filter(m=>m.method==='mobile.terminal.input').length")) === inBefore);
+  // download from the preview: reuses the loaded file (no second file.read)
+  const rBefore = await reads();
+  await js("window.__downloads.length = 0; document.getElementById('pv-download').click(); true");
+  check("下載 = one download, reusing the loaded blob (no second read)", await until("window.__downloads.length===1 && window.__downloads[0].name==='preview-sample.ts'") && (await reads()) === rBefore && (await js("window.__blobs[window.__downloads[0].href].text()")).includes("TARGET LINE 12"), { rBefore, now: await reads() });
+  // close: Esc, blob URLs revoked, chat scroll untouched
+  check("Esc closes the preview", await closeEsc());
+  check("chat scroll position kept", (await chatTop()) === top0, [top0, await chatTop()]);
+
+  // markdown: rendered, 原始碼 toggle
+  await clickLink("/docs/notes.md");
+  check("md renders (heading, bold, code) with a 原始碼 toggle", await until(pvOpen + " && !!document.querySelector('#pv-body .pv-md h1')") && (await pvText("pv-body")).includes("預覽筆記") && (await js("!!document.querySelector('#pv-body .pv-md strong') && !!document.querySelector('#pv-body .pv-md pre code') && !document.getElementById('pv-raw').classList.contains('hidden')")));
+  await shot("32-preview-md");
+  await js("document.getElementById('pv-raw').click(); true");
+  check("原始碼 shows the markdown source with line numbers", await until("!!document.querySelector('#pv-body .pv-lines') && document.querySelector('#pv-body .pv-lines').textContent.startsWith('# 預覽筆記') && document.getElementById('pv-raw').getAttribute('aria-pressed')==='true'"));
+  await js("document.getElementById('pv-raw').click(); true");
+  check("toggle back to rendered", await until("!!document.querySelector('#pv-body .pv-md h1')"));
+  // a file link inside the preview opens that file
+  await closeEsc();
+
+  // json pretty-printed
+  await clickLink("/data/config.json");
+  check("json pretty-printed", await until(pvOpen + " && document.querySelector('#pv-body .pv-lines') && document.querySelector('#pv-body .pv-lines').textContent.includes('  \"name\": \"mock\"')") && (await js("document.querySelector('#pv-body .pv-lines').textContent.split('\\n').length")) > 5);
+  await js("document.getElementById('pv-raw').click(); true");
+  check("json 原始碼 = the original single line", await until("document.querySelector('#pv-body .pv-lines').textContent.trim().startsWith('{\"name\":\"mock\"')"));
+  await closeEsc();
+
+  // CJK file name
+  await clickLink("/docs/設計文件-關卡.md");
+  check("CJK file name opens (md rendered)", await until(pvOpen + " && document.querySelector('#pv-body .pv-md h1') && document.querySelector('#pv-body .pv-md h1').textContent==='關卡設計文件' && document.getElementById('pv-name').textContent==='設計文件-關卡.md'"));
+  await closeEsc();
+
+  // big log: only the first 1 MB, one request, banner
+  await clickLink("/logs/big.log");
+  check("big log: truncated banner, first MB only", await until(pvOpen + " && !document.getElementById('pv-banner').classList.contains('hidden')") && (await pvText("pv-banner")).includes("只顯示前 1 MB") && (await js("(() => { const t = document.querySelector('#pv-body .pv-lines').textContent; return t.startsWith('log line 000001') && !t.includes('log line 025000') && t.length > 500000 && t.length < 1100000; })()")), await pvText("pv-banner"));
+  check("big log read = a single 1 MB request", JSON.stringify(await readsOf("big.log")) === JSON.stringify([[0, 1048576, true]]), await readsOf("big.log"));
+  await shot("33-preview-big-log");
+  // :line far down scrolls there
+  await js("__pocket.preview.open({path: " + JSON.stringify(project + "/logs/big.log") + ", line: 500, sid: __pocket.state.selected}); true");
+  check("line 500 scrolls to the highlighted line", await until("!!document.querySelector('#pv-body .pv-hl')") && await js("(() => { const h = document.querySelector('#pv-body .pv-hl').getBoundingClientRect(), b = document.getElementById('pv-body'); const br = b.getBoundingClientRect(); return b.scrollTop > 1000 && h.top >= br.top && h.bottom <= br.bottom; })()"));
+  // download of a cut-off file fetches the whole file
+  await js("window.__downloads.length = 0; document.getElementById('pv-download').click(); true");
+  check("下載 on a truncated log fetches the whole 1.6 MB", await until("window.__downloads.length===1 && window.__downloads[0].name==='big.log'", 15000) && (await js("window.__blobs[window.__downloads[0].href].size")) === 1600000, await js("window.__downloads"));
+  await closeEsc();
+
+  // image: full size fit-to-panel, click toggles 100 %
+  await clickLink("/assets/pixel.png");
+  check("image: loads, fit to panel", await until(pvOpen + " && (() => { const i = document.querySelector('#pv-body img.pv-img'); return i && i.complete && i.naturalWidth===96 && i.src.startsWith('blob:'); })()"));
+  await js("document.querySelector('#pv-body img.pv-img').click(); true");
+  check("image click toggles 100 %", await js("document.querySelector('#pv-body img.pv-img').classList.contains('actual')") && (await js("document.querySelector('#pv-body img.pv-img').click(), !document.querySelector('#pv-body img.pv-img').classList.contains('actual')")));
+  await shot("34-preview-image");
+  const urlsN = await js("__pocket.preview.urls.length");
+  check("closing revokes every preview blob URL", await closeEsc() && (await js("__pocket.preview.urls.length")) === urlsN && await js("__pocket.preview.urls.length > 0 && __pocket.preview.urls.every(r => r.revoked && window.__rev.includes(r.url))"));
+  // chat thumbnail (image inside the transcript) opens full size too
+  await js("(() => { const t = [...document.querySelectorAll('#chat-list .thumb')].pop(); t.scrollIntoView({block: 'center'}); t.click(); return true; })()");
+  check("image thumbnail opens the preview", await until(pvOpen + " && (() => { const i = document.querySelector('#pv-body img.pv-img'); return i && i.complete && i.naturalWidth>0; })()"));
+  await closeEsc();
+
+  // svg: shown as an image (script never runs), source as text
+  await js("window.__svgRan = undefined; true");
+  await clickLink("/assets/evil.svg");
+  check("svg shown through <img src=blob:>", await until(pvOpen + " && (() => { const i = document.querySelector('#pv-body img.pv-img'); return i && i.complete && i.naturalWidth>0 && i.src.startsWith('blob:'); })()"));
+  await js("document.getElementById('pv-raw').click(); true");
+  check("svg source is text, script not executed, no script element", await until("!!document.querySelector('#pv-body .pv-lines') && document.querySelector('#pv-body .pv-lines').textContent.includes('<script>')") && (await js("window.__svgRan === undefined && document.title !== 'PWNED' && document.querySelectorAll('#preview script, #preview svg, #preview iframe, #preview object').length === 0")));
+  await shot("35-preview-svg-source");
+  await closeEsc();
+
+  // video (webm + mp4) and audio: loaded into a blob, played from blob: URL
+  await clickLink("/media/clip.webm");
+  check("webm video: progress then <video src=blob:> with metadata", await until(pvOpen + " && (() => { const v = document.querySelector('#pv-body video'); return v && v.src.startsWith('blob:') && v.controls && (v.readyState >= 1 || v.duration > 0); })()", 15000), await js("(() => { const v = document.querySelector('#pv-body video'); return v && [v.readyState, v.duration, v.error && v.error.code]; })()"));
+  await js("document.querySelector('#pv-body video').scrollIntoView(); true");
+  await sleep(700);
+  await shot("36-preview-video");
+  await closeEsc();
+  await clickLink("/media/clip.mp4");
+  check("mp4 video loads (video/mp4 blob)", await until("(() => { const v = document.querySelector('#pv-body video'); return v && v.src.startsWith('blob:') && (v.readyState >= 1 || v.duration > 0); })()", 15000), await js("(() => { const v = document.querySelector('#pv-body video'); return v && [v.readyState, v.duration, v.error && v.error.code]; })()"));
+  await closeEsc();
+  await clickLink("/media/tone.mp3");
+  check("mp3 audio: <audio controls> from blob, has duration", await until("(() => { const a = document.querySelector('#pv-body audio'); return a && a.src.startsWith('blob:') && a.controls && (a.readyState >= 1 || a.duration > 0); })()", 15000), await js("(() => { const a = document.querySelector('#pv-body audio'); return a && [a.readyState, a.duration, a.error && a.error.code]; })()"));
+  await shot("37-preview-audio");
+  await closeEsc();
+  // closing while a video loads cancels it: no blob URL is created afterwards
+  await clickLink("/media/clip.webm");
+  await js("document.getElementById('pv-close').click(); true");
+  const urlsAfter = await js("__pocket.preview.urls.length");
+  await sleep(1200);
+  check("closing during load cancels it (nothing created, nothing left)", (await js("__pocket.preview.urls.length")) === urlsAfter && await js(pvShut + " && !document.querySelector('#pv-body video') && __pocket.preview.urls.every(r => r.revoked)"));
+
+  // binary + error cases
+  await clickLink("/bin/blob.bin");
+  check("binary file: no preview, 下載 offered", await until(pvOpen + " && document.querySelector('#pv-body .pv-note') && document.querySelector('#pv-body .pv-note').textContent.includes('無法預覽這種檔案')") && await js("!document.getElementById('pv-download').disabled && !document.querySelector('#pv-body .pv-lines')"));
+  await shot("38-preview-binary");
+  await js("window.__downloads.length = 0; document.getElementById('pv-download').click(); true");
+  check("binary 下載 works (already loaded, 1 download)", await until("window.__downloads.length===1 && window.__downloads[0].name==='blob.bin'") && (await js("window.__blobs[window.__downloads[0].href].size")) === 1024);
+  await closeEsc();
+  await clickLink("/docs/missing-file.txt");
+  check("gateway error shown in Chinese in the panel", await until(pvOpen + " && document.querySelector('#pv-body .pv-note') && document.querySelector('#pv-body .pv-note').textContent.includes('讀不到這個檔案')"), await pvText("pv-body"));
+  // click outside closes, ✕ closes
+  await js("document.getElementById('preview').dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); true");
+  check("click outside closes", await until(pvShut));
+  await clickLink("/docs/notes.md");
+  await until(pvOpen);
+  await js("document.getElementById('pv-close').click(); true");
+  check("✕ closes", await until(pvShut));
+  // relative path + code span :line
+  await clickLink("src/preview-sample.ts", 12);
+  check("cwd-relative path resolves (code span with :12)", await until(pvOpen + " && !!document.querySelector('#pv-body .pv-hl[data-line=\"12\"]')"));
+  await closeEsc();
+  // a file chip (md / image chips under a message) opens the preview as well
+  const chip = await js("(() => { const c = document.querySelector('#chat-list button.file-chip:not(.thumb)'); if (!c) return null; c.scrollIntoView({block: 'center'}); c.click(); return c.dataset.path; })()");
+  check("file chip opens the preview", chip !== null && await until(pvOpen), chip);
+  await closeEsc();
   await shot("10b-chat-view");
 
   // composer: IME composition must not send, Shift+Enter newline, Enter sends text then \r
@@ -258,6 +402,42 @@ try {
   await clickSurf("logcat");
   await clickSurf("Claude 關卡編輯器");
   check("terminal choice remembered", await until("__pocket.state.view==='terminal' && document.getElementById('chat').classList.contains('hidden')"));
+
+  // ---------- file preview from the terminal grid (Ctrl+click) ----------
+  check("claude terminal grid shows the path rows", await until("__pocket.view.engine.hasBaseline && __pocket.view.engine.grid.some(r => r.map(c => c.ch).join('').includes('preview-sample.ts:12'))", 10000));
+  const findCell = (needle) => js("(() => { const v = __pocket.view, e = v.engine; for (let r = 0; r < e.rows; r++) { const idx = [], str = []; e.grid[r].forEach((c, i) => { if (c.ch !== '') { idx.push(i); str.push(c.ch); } }); const k = str.join('').indexOf(" + JSON.stringify(needle) + "); if (k >= 0) return {row: r, col: idx[k]}; } return null; })()");
+  const ctrlClick = async (p) => {
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", buttons: 1, clickCount: 1, modifiers: 2 });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: "left", buttons: 0, clickCount: 1, modifiers: 2 });
+  };
+  const rel = await findCell("src/preview-sample.ts");
+  await ctrlClick(await cell(rel.row, rel.col + 6));
+  check("Ctrl+click on a cwd-relative path (:12) opens the preview at line 12", await until(pvOpen + " && !!document.querySelector('#pv-body .pv-hl[data-line=\"12\"]') && document.getElementById('pv-name').textContent==='preview-sample.ts'", 10000));
+  await shot("39-terminal-ctrl-click");
+  await closeEsc();
+  // the long path wraps at column 80: both rows open the same file
+  const wrapA = await findCell("→ /");
+  for (const [row, col, label] of [[wrapA.row, wrapA.col + 20, "first row"], [wrapA.row + 1, 4, "second row"], [wrapA.row + 2, 4, "last row"]]) {
+    await ctrlClick(await cell(row, col));
+    check("Ctrl+click on the wrapped path (" + label + ") opens wrapped-sample.txt", await until(pvOpen + " && document.getElementById('pv-name').textContent==='wrapped-sample.txt' && !!document.querySelector('#pv-body .pv-lines') && document.querySelector('#pv-body .pv-lines').textContent.includes('wrapped path ok')", 10000), await js("document.getElementById('pv-name').textContent + ' | ' + document.getElementById('pv-body').textContent.slice(0, 80)"));
+    await closeEsc();
+  }
+  // plain click / drag stays selection and opens nothing
+  const nOpen = await js("__pocket.preview.urls.length");
+  const p2 = await cell(rel.row, rel.col + 6);
+  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: p2.x, y: p2.y, button: "left", buttons: 1, clickCount: 1 });
+  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: p2.x, y: p2.y, button: "left", buttons: 0, clickCount: 1 });
+  await drag(await cell(rel.row, rel.col), await cell(rel.row, rel.col + 10));
+  check("plain click / drag over a path still selects, no preview", (await js(pvShut)) && (await js("__pocket.view.hasSelection && __pocket.view.selectionText()==='src/preview'")), await js("__pocket.view.selectionText()"));
+  await js("__pocket.view.clearSelection(); true");
+  // no Claude session on the tab -> toast
+  await clickSurf("#1 zsh");
+  await until("__pocket.view.engine.grid.some(r => r.map(c => c.ch).join('').includes('src/not-claude.ts'))");
+  const nc = await findCell("src/not-claude.ts");
+  await ctrlClick(await cell(nc.row, nc.col + 5));
+  check("Ctrl+click on a tab without a Claude session -> toast, no preview", await until("document.getElementById('toast').textContent==='這個分頁不能預覽檔案' && !document.getElementById('toast').classList.contains('hidden')") && (await js(pvShut)));
+  await clickSurf("Claude 關卡編輯器");
+  await until("__pocket.state.view==='terminal'");
   await js("document.getElementById('view-chat').click(); true");
   check("back to chat", await until(chatShown));
   check("pasted image still loads after re-render", await until("[...document.querySelectorAll('#chat-list .bubble .thumb img')].some(i => i.complete && i.naturalWidth > 0)", 8000), await js("[...document.querySelectorAll('#chat-list .bubble .thumb')].map(t => t.innerHTML.length + ':' + (t.querySelector('img')?.naturalWidth))"));
@@ -414,7 +594,7 @@ try {
   check("no page errors", errors.length === 0, errors);
   ws.close();
 } catch (e) {
-  check("driver", false, String(e && e.stack || e));
+  check("driver", false, String(e && e.stack || e).slice(0, 600) + " | page errors: " + JSON.stringify(globalThis.__errors || []));
 } finally {
   clearTimeout(hardStop);
   killAll();
