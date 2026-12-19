@@ -34,7 +34,7 @@
   </aside>
   <div id="content">
     <header id="topbar">
-      <span id="surface-title"></span>
+      <span id="surface-title"></span><span class="dots" aria-hidden="true">…</span>
       <span class="spacer"></span>
       <button id="zoom-fit" type="button" class="hidden" title="字型大小符合視窗（Ctrl+= / Ctrl+- 調整，Ctrl+0 還原）">符合視窗</button>
       <span id="view-switch" class="seg hidden" role="group" aria-label="檢視方式">
@@ -59,6 +59,7 @@
             <input id="composer-file" type="file" multiple class="hidden" tabindex="-1" aria-hidden="true">
             <textarea id="composer-input" rows="1" aria-label="訊息" spellcheck="false"></textarea>
             <div class="composer-btns">
+              <span id="composer-state" class="composer-state hidden"></span>
               <button id="composer-now" type="button" class="hidden" title="讓 Claude 立刻收下排隊中的訊息">立即送出</button>
               <button id="composer-stop" type="button" class="round hidden" title="停止（送出 Esc 中斷 Claude）" aria-label="停止"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect class="fill" x="4.5" y="4.5" width="7" height="7" rx="1"/></svg></button>
               <button id="composer-send" type="button" class="round send" title="送出" aria-label="送出"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M4 7.25 8 3.25l4 4"/></svg></button>

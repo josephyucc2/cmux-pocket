@@ -2,6 +2,7 @@
 // Port of android chat/ChatController.kt (state per surface; only the shown surface is live).
 import { renderMarkdown, linkifyText } from './markdown.js';
 import { readChunks, uploadFile, uploadError, transferFiles, pasteFiles, fileKind, UPLOAD_LIMIT } from './files.js';
+import { icon } from './icons.js';
 import { formatSize } from './preview.js';
 import {
   agentStatus, statusLabel, mergeChatItems, buildChatRows, dropMatched, composeMessage, canSendNow, attachmentPaths, anyUploading, canSend, uploadPercent, withoutSent, composerButtons,
@@ -394,7 +395,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     d.open = s.groupsOpen.has(g.key);
     d.addEventListener('toggle', () => { d.open ? s.groupsOpen.add(g.key) : s.groupsOpen.delete(g.key); });
     const sum = el('summary');
-    sum.append(el('span', 'tgroup-label', groupSummary(g.rows)), el('span', 'tgroup-chev', '›'));
+    sum.append(el('span', 'tgroup-label', groupSummary(g.rows)), (() => { const c = icon('chevron-r'); c.classList.add('tgroup-chev'); return c; })());
     const body = el('div', 'tgroup-body');
     body.append(...children);
     d.append(sum, body);
@@ -516,7 +517,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     const opts = el('div', 'prompt-opts');
     const answerable = promptAnswerable(p.body || '', open);
     for (const o of p.options || []) {
-      const b = el('button', 'opt', o.key + '. ' + o.label);
+      const b = el('button', 'opt', (o.key + '. ' + String(o.label).trim()).replace(/\s*\n\s*/g, ' '));
       b.type = 'button';
       b.disabled = s.answering || !answerable;
       b.onclick = () => answer(o);
@@ -543,6 +544,10 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     const sendLabel = s.sending ? '送出中…' : mode === 'stop_and_send' ? '排入佇列' : '送出';
     $('composer-send').title = sendLabel;
     $('composer-send').setAttribute('aria-label', sendLabel);
+    // queued / sending stay visible as text, not only as a tooltip
+    const stateText = s.sending ? sendLabel : mode === 'stop_and_send' ? sendLabel : '';
+    $('composer-state').textContent = stateText;
+    $('composer-state').classList.toggle('hidden', !stateText);
     $('composer-now').classList.toggle('hidden', !canSendNow(st, s.awaiting, s.pending.map((p) => p.queued)));
     $('composer-now').disabled = s.sendingNow;
     renderSlash();

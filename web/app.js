@@ -5,6 +5,7 @@ import { uploadFile, UPLOAD_LIMIT, transferFiles, shellQuote, uploadError } from
 import { createChat } from './chat.js';
 import { createPreview } from './preview.js';
 import { defaultChatMode } from './chatlogic.js';
+import { icon } from './icons.js';
 import { initDialog, confirmDialog, promptDialog } from './dialog.js';
 import { createUsage } from './usage.js';
 import { createNeedsMe, NOTIF_KINDS } from './needsme.js';
@@ -232,12 +233,13 @@ function renderAll() {
     const head = el('div', 'ws-head');
     if (w.active_on_host) head.append(el('span', 'mark', '●'));
     head.append(el('span', 'ws-name', w.name || w.key || ''));
+    head.append(icon('chevron'));
     head.append(actions([['＋', '新增終端分頁', () => newTab(w)], ['✎', '重新命名工作區', () => renameWorkspace(w)], ['✕', '關閉工作區', () => closeWorkspace(w)]]));
     side.append(head);
     for (const s of w.surfaces || []) {
       const row = el('div', 'surf' + (s.id === state.selected ? ' sel' : '') + (s.dead ? ' dead' : ''));
       row.dataset.id = s.id;
-      row.append(el('span', 'name', surfLabel(s)));
+      row.append(icon(s.agent_kind === 'claude' ? 'code' : 'terminal'), el('span', 'name', surfLabel(s)));
       const waiting = s.agent_state === 'needs_input' || s.attention;
       if (waiting || s.agent_state === 'working') {
         const b = el('span', 'badge');

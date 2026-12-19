@@ -23,6 +23,7 @@ static FILES: &[(&str, &str, &[u8])] = &[
     ("/web/markdown.js", JS, include_bytes!("../../../web/markdown.js")),
     ("/web/chatlogic.js", JS, include_bytes!("../../../web/chatlogic.js")),
     ("/web/dialog.js", JS, include_bytes!("../../../web/dialog.js")),
+    ("/web/icons.js", JS, include_bytes!("../../../web/icons.js")),
     ("/web/usage.js", JS, include_bytes!("../../../web/usage.js")),
     ("/web/needsme.js", JS, include_bytes!("../../../web/needsme.js")),
     ("/web/settings.js", JS, include_bytes!("../../../web/settings.js")),
