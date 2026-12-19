@@ -143,6 +143,22 @@ export class GridEngine {
   }
 }
 
+const order = (a, b) => (a.line < b.line || (a.line === b.line && a.col <= b.col) ? [a, b] : [b, a]);
+
+// rows: cell arrays indexed by absolute line; start/end: {line, col}, any order, end cell inclusive.
+export function textOfRows(rows, start, end) {
+  const [s, e] = order(start, end);
+  const out = [];
+  for (let l = s.line; l <= e.line; l++) {
+    const row = rows[l] ?? [];
+    const from = l === s.line ? s.col : 0, to = l === e.line ? e.col : row.length - 1;
+    let t = "";
+    for (let c = from; c <= to && c < row.length; c++) t += row[c].ch;
+    out.push(t.trimEnd());
+  }
+  return out.join("\n");
+}
+
 export class TerminalView {
   constructor(container) {
     this.container = container;
@@ -154,6 +170,60 @@ export class TerminalView {
     this._accum = 0; // fractional scrollback offset, 0 = live bottom
     this._raf = 0;
     this._size = "";
+    this.zoom = null;
+    this._sel = null; // {anchor, focus} in absolute lines
+    this._anchor = null; // set while the primary button is down
+    this.onSelectionChange = null;
+    const cv = this.canvas;
+    const line = (ev) => { const p = this.cellAt(ev.clientX, ev.clientY); return { line: this.engine.scrollback.length - this.scrollOffset + p.row, col: p.col }; };
+    cv.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      this.clearSelection();
+      this._anchor = line(ev);
+      cv.setPointerCapture?.(ev.pointerId);
+    });
+    cv.addEventListener("pointermove", (ev) => {
+      if (!this._anchor) return;
+      const f = line(ev);
+      if (!this._sel && f.line === this._anchor.line && f.col === this._anchor.col) return;
+      const started = !this._sel;
+      this._sel = { anchor: this._anchor, focus: f };
+      this._schedule();
+      if (started) this._notify();
+    });
+    const up = () => { if (!this._anchor) return; this._anchor = null; if (this._sel) this._notify(); };
+    cv.addEventListener("pointerup", up);
+    cv.addEventListener("pointercancel", up);
+    this.fit();
+  }
+
+  get hasSelection() { return !!this._sel; }
+
+  clearSelection() {
+    if (!this._sel) return;
+    this._sel = null;
+    this._schedule();
+    this._notify();
+  }
+
+  _notify() { this.onSelectionChange?.(); }
+
+  selectionText() {
+    if (!this._sel) return "";
+    const e = this.engine;
+    return textOfRows([...e.scrollback, ...e.grid], this._sel.anchor, this._sel.focus);
+  }
+
+  // Client (viewport) coords of the cursor cell; bottom-left cell when scrolled into history or the cursor is hidden.
+  cursorRect() {
+    const e = this.engine, r = this.canvas.getBoundingClientRect(), cur = e.cursor;
+    const shown = cur.visible && this.scrollOffset === 0;
+    const row = shown ? cur.row : e.rows - 1, col = shown ? cur.column : 0;
+    return { left: r.left + col * this.cw, top: r.top + row * this.ch, height: this.ch };
+  }
+
+  setZoom(z) {
+    this.zoom = z;
     this.fit();
   }
 
@@ -164,7 +234,10 @@ export class TerminalView {
 
   applyFrame(frame) {
     const e = this.engine, prevEpoch = e.epoch, prevHist = e.historyRows;
+    const prevSb = e.scrollback, prevLen = prevSb.length, prevFirst = prevSb[0];
     const res = e.applyFrame(frame);
+    // shortcut: selection is cleared when rows shift (new history), upgrade if users select live output
+    if (e.epoch !== prevEpoch || e.scrollback.length !== prevLen || e.scrollback[0] !== prevFirst) this.clearSelection();
     if (e.epoch !== prevEpoch || e.activeScreen !== "primary") this._accum = 0;
     else if (this._accum > 0 && e.historyRows > prevHist && !(frame.scrollback_spans?.length || frame.scrollback_rows > 0)) {
       this._accum += e.historyRows - prevHist; // keep the same lines on screen while history grows
@@ -176,6 +249,7 @@ export class TerminalView {
 
   reset() {
     this.engine.reset();
+    this.clearSelection();
     this._accum = 0;
     this._schedule();
   }
@@ -198,10 +272,16 @@ export class TerminalView {
     this._size = `${cols}x${rows}`;
     const ctx = this.ctx;
     const availW = this.container.clientWidth, availH = this.container.clientHeight;
+    const z = this.zoom;
     let size = 11;
-    for (let s = 18; s >= 11; s--) {
-      ctx.font = `${s}px ${FONT}`;
-      if (cols * ctx.measureText("M").width <= availW && rows * Math.round(s * 1.2) <= availH) { size = s; break; }
+    if (z?.size != null) size = Math.max(8, Math.min(32, Math.round(z.size)));
+    else {
+      const [hi, lo] = z?.fit ? [32, 6] : [18, 11];
+      size = lo;
+      for (let s = hi; s >= lo; s--) {
+        ctx.font = `${s}px ${FONT}`;
+        if (cols * ctx.measureText("M").width <= availW && rows * Math.round(s * 1.2) <= availH) { size = s; break; }
+      }
     }
     this.fontSize = size;
     ctx.font = `${size}px ${FONT}`;
@@ -279,6 +359,16 @@ export class TerminalView {
         ctx.fillStyle = e.terminalFg;
         if (cur.style === "bar") ctx.fillRect(cur.column * cw, y, 2, ch);
         else ctx.fillRect(cur.column * cw, y + ch - 2, cw, 2);
+      }
+    }
+    if (this._sel) {
+      const [s, en] = order(this._sel.anchor, this._sel.focus);
+      ctx.fillStyle = "rgba(38,139,210,0.45)";
+      for (let r = 0; r < e.rows; r++) {
+        const l = start + r;
+        if (l < s.line || l > en.line) continue;
+        const from = l === s.line ? s.col : 0, to = l === en.line ? en.col : e.columns - 1;
+        ctx.fillRect(from * cw, r * ch, (to - from + 1) * cw, ch);
       }
     }
   }

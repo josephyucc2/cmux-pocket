@@ -22,6 +22,10 @@ static FILES: &[(&str, &str, &[u8])] = &[
     ("/web/chat.js", JS, include_bytes!("../../../web/chat.js")),
     ("/web/markdown.js", JS, include_bytes!("../../../web/markdown.js")),
     ("/web/chatlogic.js", JS, include_bytes!("../../../web/chatlogic.js")),
+    ("/web/dialog.js", JS, include_bytes!("../../../web/dialog.js")),
+    ("/web/usage.js", JS, include_bytes!("../../../web/usage.js")),
+    ("/web/needsme.js", JS, include_bytes!("../../../web/needsme.js")),
+    ("/web/settings.js", JS, include_bytes!("../../../web/settings.js")),
 ];
 
 const HEAD_MAX: usize = 8 * 1024;

@@ -2,6 +2,10 @@ import { TerminalView } from './term.js';
 import { attachInput } from './input.js';
 import { createChat } from './chat.js';
 import { defaultChatMode } from './chatlogic.js';
+import { initDialog, confirmDialog, promptDialog } from './dialog.js';
+import { createUsage } from './usage.js';
+import { createNeedsMe, NOTIF_KINDS } from './needsme.js';
+import { loadSettings, saveSettings, zoomStep } from './settings.js';
 
 const TOKEN_KEY = 'cmuxPocket.token';
 const LAST_KEY = 'cmuxPocket.lastSurface';
@@ -13,8 +17,16 @@ const clientId = sessionStorage.getItem('cmuxPocket.clientId') || 'web-' + uuid(
 sessionStorage.setItem('cmuxPocket.clientId', clientId);
 
 const view = new TerminalView($('term'));
-const state = { status: 'idle', selected: null, workspaces: [], view: 'terminal' };
-window.__pocket = { get view() { return view; }, get state() { return state; }, get chat() { return chat; } };
+let settings = loadSettings();
+view.setZoom(settings.zoom);
+const state = { status: 'idle', selected: null, workspaces: [], view: 'terminal', compression: null, binaryFrames: 0 };
+window.__pocket = {
+  get view() { return view; }, get state() { return state; }, get chat() { return chat; },
+  get needs() { return needs; }, get settings() { return settings; },
+};
+// Compression Streams 'deflate' is zlib, what the gateway sends (session.rs encode).
+const canInflate = (() => { try { new DecompressionStream('deflate'); return true; } catch { return false; } })();
+const inflate = (buf) => new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'))).text();
 
 let ws = null, authed = false, stopped = true; // stopped: no auto-reconnect (login screen / auth error)
 let attempt = 0, retryTimer = 0, pingTimer = 0;
@@ -86,8 +98,18 @@ function connect() {
   const sock = new WebSocket((location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/');
   ws = sock;
   authed = false;
-  sock.onopen = () => sock.send(JSON.stringify({ type: 'auth', token, client_id: clientId }));
-  sock.onmessage = (ev) => { if (sock === ws && typeof ev.data === 'string') onMessage(ev.data); };
+  sock.binaryType = 'arraybuffer';
+  sock.onopen = () => sock.send(JSON.stringify({ type: 'auth', token, client_id: clientId, ...(canInflate ? { compression: 'deflate' } : {}) }));
+  // One chain keeps the order of text and (async-inflated) binary frames.
+  let inbox = Promise.resolve();
+  sock.onmessage = (ev) => {
+    const d = ev.data;
+    inbox = inbox.then(async () => {
+      let text = d;
+      if (typeof d !== 'string') { state.binaryFrames++; text = await inflate(d); }
+      if (sock === ws) onMessage(text);
+    }).catch(() => {});
+  };
   sock.onclose = () => {
     if (sock !== ws) return;
     authed = false;
@@ -105,7 +127,7 @@ function connect() {
 function onMessage(raw) {
   let m;
   try { m = JSON.parse(raw); } catch { return; }
-  if (m.type === 'auth_ok') return bootstrap();
+  if (m.type === 'auth_ok') { state.compression = m.compression || null; return bootstrap(); }
   if (m.type === 'auth_error') {
     stopped = true;
     localStorage.removeItem(TOKEN_KEY);
@@ -123,8 +145,13 @@ function onMessage(raw) {
   }
   if (m.event === 'terminal.render_grid') return onFrame(m.data);
   if (m.event === 'chat.update') return chat.onUpdate(m.data);
+  if (m.event === 'agent.session.completed') return needs.onCompletion(m.data);
+  if (m.event === 'needsMe.changed') return needs.onChanged(m.data);
+  if (m.event === 'needsMe.alert') return needs.onAlert(m.data);
   if (m.event === 'workspace.tree') {
     if (m.data && Array.isArray(m.data.workspaces)) setWorkspaces(m.data.workspaces);
+    // A mutation echo (ours: already refreshed after the reply) or someone else's create/rename/close.
+    else if (m.data && m.data.action && !ownMutations.has(m.data.mutation_id)) refreshWorkspaces().catch(() => {});
   } else if (m.event === 'mobile.sync.delta') {
     refreshWorkspaces().catch(() => {});
   }
@@ -133,8 +160,9 @@ function onMessage(raw) {
 async function bootstrap() {
   const sock = ws;
   try {
-    await rpc('mobile.events.subscribe', { topics: ['terminal.render_grid', 'workspace.tree', 'mobile.sync.delta'], stream_id: uuid() });
+    await rpc('mobile.events.subscribe', { topics: ['terminal.render_grid', 'workspace.tree', 'mobile.sync.delta', 'agent.session.completed', 'needsMe.changed', 'needsMe.alert'], stream_id: uuid() });
     await refreshWorkspaces();
+    needs.load();
     if (sock !== ws) return;
     authed = true;
     attempt = 0;
@@ -200,10 +228,12 @@ function renderAll() {
   for (const w of list) {
     const head = el('div', 'ws-head');
     if (w.active_on_host) head.append(el('span', 'mark', '●'));
-    head.append(el('span', '', w.name || w.key || ''));
+    head.append(el('span', 'ws-name', w.name || w.key || ''));
+    head.append(actions([['＋', '新增終端分頁', () => newTab(w)], ['✎', '重新命名工作區', () => renameWorkspace(w)], ['✕', '關閉工作區', () => closeWorkspace(w)]]));
     side.append(head);
     for (const s of w.surfaces || []) {
       const row = el('div', 'surf' + (s.id === state.selected ? ' sel' : '') + (s.dead ? ' dead' : ''));
+      row.dataset.id = s.id;
       row.append(el('span', 'name', surfLabel(s)));
       const waiting = s.agent_state === 'needs_input' || s.attention;
       if (waiting || s.agent_state === 'working') {
@@ -211,18 +241,112 @@ function renderAll() {
         b.append(el('span', 'dot ' + (waiting ? 'bad' : 'warn')), document.createTextNode(waiting ? '需要回應' : '執行中'));
         row.append(b);
       }
+      const nm = needs.categoryOf(s.surface_uuid);
+      if (nm) row.append(el('span', 'ntag ' + nm[0], nm[1]));
+      row.append(actions([['✎', '重新命名分頁', () => renameTab(s, w)], ['✕', '關閉分頁', () => closeTab(s, w)]]));
       row.onclick = () => selectSurface(s.id).catch(() => {});
       side.append(row);
     }
   }
+  const nb = needs.badge();
+  $('needs-badge').textContent = nb || '';
+  $('needs-badge').classList.toggle('hidden', !nb);
   const sel = state.selected && findSurface(state.selected);
   $('surface-title').textContent = sel ? surfLabel(sel) : '';
   $('empty').classList.toggle('hidden', !!sel);
   $('view-switch').classList.toggle('hidden', !sel);
   $('view-chat').classList.toggle('on', state.view === 'chat');
   $('view-term').classList.toggle('on', state.view !== 'chat');
+  $('zoom-fit').classList.toggle('hidden', !sel || state.view === 'chat');
+  $('zoom-fit').classList.toggle('on', !!(settings.zoom && settings.zoom.fit));
+  $('zoom-fit').textContent = (settings.zoom && settings.zoom.fit ? '✓ 符合視窗' : '符合視窗') + ' · ' + view.fontSize + 'px';
   updatePill();
 }
+function actions(list) {
+  const box = el('span', 'acts');
+  for (const [icon, label, fn] of list) {
+    const b = el('button', 'act', icon);
+    b.type = 'button';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.onclick = (ev) => { ev.stopPropagation(); fn(); };
+    box.append(b);
+  }
+  return box;
+}
+
+// ---------- workspace / tab management (mobile.workspace.* / mobile.surface.*, like CmuxWebSocketClient.kt) ----------
+const ownMutations = new Set();
+const busy = new Set(); // one mutation per target at a time (no double submit)
+function mutationError(what, e) {
+  const msg = e && e.message;
+  if (msg === 'not connected') return '還沒連上 Mac，' + what + '沒有送出';
+  if (msg === 'timeout') return 'Mac 沒有及時回應，請稍後確認' + what + '有沒有完成';
+  if (msg === 'disconnected') return '連線中斷了，請確認' + what + '有沒有完成';
+  return what + '失敗：' + (msg || e);
+}
+async function mutate(key, what, method, params, timeoutMs = 10000) {
+  if (busy.has(key)) return null;
+  busy.add(key);
+  const mutation_id = uuid();
+  ownMutations.add(mutation_id);
+  if (ownMutations.size > 50) ownMutations.delete(ownMutations.values().next().value);
+  try {
+    const r = await rpc(method, { ...params, mutation_id }, timeoutMs);
+    if (r && r.status === 'error') throw new Error('Mac 上找不到它（可能已經關閉）');
+    await refreshWorkspaces().catch(() => {});
+    return r || {};
+  } catch (e) {
+    toast(mutationError(what, e));
+    refreshWorkspaces().catch(() => {});
+    return null;
+  } finally {
+    busy.delete(key);
+  }
+}
+const wsKey = (w) => w.key || w.id;
+async function newWorkspace() {
+  const name = await promptDialog({ title: '新增工作區', body: '名稱可以留空，Mac 會自動命名。', ok: '建立' });
+  if (name === null) return;
+  const r = await mutate('ws:new', '建立工作區', 'mobile.workspace.create', { ...(name ? { name } : {}), initial_surface: { type: 'terminal' } });
+  const first = r && r.workspace && state.workspaces.find((w) => w.id === r.workspace.id)?.surfaces?.[0];
+  if (first) selectSurface(first.id).catch(() => {});
+  else if (r) toast('已建立工作區「' + ((r.workspace && r.workspace.name) || name) + '」');
+}
+async function renameWorkspace(w) {
+  const name = await promptDialog({ title: '重新命名工作區', value: w.name || '', ok: '儲存' });
+  if (name === null || name === (w.name || '')) return;
+  if (!name) return toast('名稱不能是空的');
+  await mutate('ws:' + w.id, '重新命名工作區', 'mobile.workspace.rename', { workspace_key: wsKey(w), workspace_id: wsKey(w), name, title: name });
+}
+async function closeWorkspace(w) {
+  const n = (w.surfaces || []).length;
+  const ok = await confirmDialog({
+    title: '關閉工作區？', danger: true, ok: '關閉工作區',
+    body: '工作區「' + (w.name || wsKey(w)) + '」裡的 ' + n + ' 個分頁會全部關閉，裡面正在執行的程式都會被結束，無法復原。',
+  });
+  if (ok) await mutate('ws:' + w.id, '關閉工作區', 'mobile.workspace.close', { workspace_key: wsKey(w), workspace_id: wsKey(w) });
+}
+async function newTab(w) {
+  // The gateway refreshes the cmux tree before it replies (up to ~9 s); a short timeout would invite a second tab.
+  const r = await mutate('tab:new:' + w.id, '新增分頁', 'mobile.surface.create', { workspace_key: wsKey(w), workspace_id: wsKey(w), type: 'terminal' }, 15000);
+  if (r && r.surface && r.surface.id) selectSurface(r.surface.id).catch(() => {});
+}
+async function renameTab(s, w) {
+  const name = await promptDialog({ title: '重新命名分頁', value: s.title || '', ok: '儲存' });
+  if (name === null || name === (s.title || '')) return;
+  if (!name) return toast('名稱不能是空的');
+  await mutate('tab:' + s.id, '重新命名分頁', 'mobile.surface.rename', { surface_id: s.id, title: name, workspace_key: wsKey(w) });
+}
+async function closeTab(s, w) {
+  const running = s.agent_state === 'working' ? '還在執行中，' : '';
+  const ok = await confirmDialog({
+    title: '關閉分頁？', danger: true, ok: '關閉分頁',
+    body: '「' + surfLabel(s) + '」' + running + '裡面正在執行的程式會被結束，無法復原。',
+  });
+  if (ok) await mutate('tab:' + s.id, '關閉分頁', 'mobile.surface.close', { surface_id: s.id, workspace_key: wsKey(w) });
+}
+$('new-ws-btn').onclick = () => newWorkspace();
 
 // ---------- surface / frames ----------
 // A new Claude tab opens in chat for this page session only: not a pick, so it is not stored (Android chatModes).
@@ -234,7 +358,7 @@ function viewOf(id) {
   if (picked === 'chat' || picked === 'terminal') return picked;
   if (forcedViews.has(id)) return forcedViews.get(id);
   const s = findSurface(id);
-  return s && defaultChatMode(s) ? 'chat' : 'terminal';
+  return s && defaultChatMode(s) && settings.claudeView === 'chat' ? 'chat' : 'terminal';
 }
 function setView(v) {
   if (!state.selected || v === state.view) return;
@@ -288,7 +412,18 @@ function onFrame(f) {
   if (!f || f.surface_id !== state.selected || state.view === 'chat') return; // chat view: replayed on the switch to 終端
   if (view.applyFrame(f) === 'need_replay') replay(f.surface_id).catch(() => {});
   updatePill();
+  placeKbd();
 }
+// The IME candidate window opens at the textarea: keep it on the terminal cursor.
+function placeKbd() {
+  if (state.view === 'chat' || !state.selected) return;
+  const c = view.cursorRect(), w = $('termwrap').getBoundingClientRect(), k = $('kbd').style;
+  k.left = Math.round(c.left - w.left) + 'px';
+  k.top = Math.round(c.top - w.top) + 'px';
+  k.height = Math.round(c.height) + 'px';
+  k.fontSize = view.fontSize + 'px';
+}
+$('kbd').addEventListener('compositionstart', placeKbd);
 
 // ---------- input ----------
 attachInput($('kbd'), {
@@ -329,9 +464,45 @@ async function flushHostScroll() {
   flushHostScroll();
 }
 
+// Copy: Ctrl+Shift+C or right-click with a selection (Ctrl+C stays interrupt).
+async function copySelection() {
+  const text = view.selectionText();
+  if (!text) return false;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已複製 ' + text.length + ' 個字元');
+  } catch {
+    toast('無法寫入剪貼簿');
+  }
+  view.clearSelection();
+  return true;
+}
+$('kbd').addEventListener('keydown', (ev) => {
+  if (ev.ctrlKey && ev.shiftKey && !ev.altKey && (ev.key === 'C' || ev.key === 'c')) { ev.preventDefault(); copySelection(); }
+});
+// Zoom only changes the local font size; it never reports a viewport.
+function applyZoom(z) {
+  settings.zoom = z;
+  saveSettings(settings);
+  view.setZoom(settings.zoom);
+  renderAll();
+  placeKbd();
+}
+document.addEventListener('keydown', (ev) => {
+  if (!ev.ctrlKey || ev.altKey || ev.metaKey || !state.selected || state.view === 'chat' || document.querySelector('dialog[open]')) return;
+  if ($('main').classList.contains('hidden')) return;
+  if (ev.key === '=' || ev.key === '+') applyZoom(zoomStep(view.fontSize, 1));
+  else if (ev.key === '-' && !ev.shiftKey) applyZoom(zoomStep(view.fontSize, -1));
+  else if (ev.key === '0') applyZoom(null);
+  else return;
+  ev.preventDefault();
+}, true);
+$('zoom-fit').onclick = () => { applyZoom(settings.zoom && settings.zoom.fit ? null : { fit: true }); $('kbd').focus(); };
+
 $('term').addEventListener('contextmenu', async (ev) => {
   ev.preventDefault();
   if (!authed || !state.selected) return;
+  if (await copySelection()) return;
   try {
     const text = (await navigator.clipboard.readText()).replace(/\r\n/g, '\n');
     if (text) {
@@ -344,7 +515,7 @@ $('term').addEventListener('contextmenu', async (ev) => {
   }
 });
 
-window.addEventListener('resize', () => view.fit());
+window.addEventListener('resize', () => { view.fit(); placeKbd(); });
 
 const chat = createChat({
   rpc, clientId, findSurface, toast,
@@ -352,6 +523,81 @@ const chat = createChat({
   getWorkspaces: () => state.workspaces,
   getSelected: () => state.selected,
 });
+initDialog();
+
+const usage = createUsage({ rpc, onClose: () => usage.hide() });
+$('usage-btn').onclick = () => { needs.hide(); usage.show(); };
+const needs = createNeedsMe({
+  rpc, toast,
+  settings: () => settings,
+  findByUuid(uuid) {
+    for (const w of state.workspaces) for (const s of w.surfaces || []) if (s.surface_uuid === uuid) return s.id;
+    return null;
+  },
+  labelOf(id) {
+    for (const w of state.workspaces) for (const s of w.surfaces || []) if (s.id === id) return (w.name || '') + ' › ' + surfLabel(s);
+    return null;
+  },
+  select: (id) => { usage.hide(); needs.hide(); selectSurface(id).catch(() => {}); },
+  selected: () => state.selected,
+  onChange: () => renderAll(),
+});
+$('needs-btn').onclick = () => { usage.hide(); needs.show(); };
+
+// ---------- settings ----------
+function notifyStateText() {
+  if (typeof Notification !== 'function' || !window.isSecureContext) return '這個瀏覽器（或非 https 頁面）不支援通知';
+  if (Notification.permission === 'denied') return '瀏覽器封鎖了這個網站的通知：請在網址列左邊的網站設定裡允許';
+  if (!settings.notify) return '關閉中';
+  return Notification.permission === 'granted' ? '已開啟' : '尚未取得權限';
+}
+function renderSettings() {
+  $('set-notify').checked = settings.notify && typeof Notification === 'function' && Notification.permission === 'granted';
+  $('set-notify-state').textContent = notifyStateText();
+  const kinds = $('set-kinds');
+  kinds.replaceChildren(...NOTIF_KINDS.map(([k, label]) => {
+    const l = el('label', 'check');
+    const c = el('input');
+    c.type = 'checkbox';
+    c.dataset.kind = k;
+    c.checked = settings.kinds[k];
+    c.disabled = !$('set-notify').checked;
+    c.onchange = () => { settings.kinds[k] = c.checked; saveSettings(settings); };
+    l.append(c, document.createTextNode(' ' + label));
+    return l;
+  }));
+  $('set-visible').checked = settings.whileVisible;
+  $('set-visible').disabled = !$('set-notify').checked;
+  const font = $('set-font');
+  if (!font.options.length) {
+    font.append(new Option('自動', 'auto'), new Option('符合視窗', 'fit'));
+    for (let s = 8; s <= 32; s += 2) font.append(new Option(s + ' px', String(s)));
+  }
+  const z = settings.zoom;
+  const v = !z ? 'auto' : z.fit ? 'fit' : String(z.size);
+  if (![...font.options].some((o) => o.value === v)) font.append(new Option(v + ' px', v));
+  font.value = v;
+  $('set-claude-view').value = settings.claudeView;
+}
+$('settings-btn').onclick = () => { renderSettings(); $('settings').showModal(); };
+$('set-notify').onchange = async () => {
+  const box = $('set-notify');
+  if (box.checked) {
+    // Permission is asked here only, from the user's click (never on page load).
+    let p = typeof Notification === 'function' && window.isSecureContext ? Notification.permission : 'denied';
+    if (p === 'default') { try { p = await Notification.requestPermission(); } catch { p = 'denied'; } }
+    settings.notify = p === 'granted';
+    if (!settings.notify) toast('沒有取得通知權限');
+  } else settings.notify = false;
+  saveSettings(settings);
+  renderSettings();
+};
+$('set-visible').onchange = () => { settings.whileVisible = $('set-visible').checked; saveSettings(settings); };
+$('set-font').onchange = () => {
+  const v = $('set-font').value;
+  applyZoom(v === 'auto' ? null : v === 'fit' ? { fit: true } : { size: Number(v) });
+};
+$('set-claude-view').onchange = () => { settings.claudeView = $('set-claude-view').value; saveSettings(settings); };
 
 // ---------- login / logout ----------
 $('login-form').addEventListener('submit', (ev) => {
@@ -363,8 +609,9 @@ $('login-form').addEventListener('submit', (ev) => {
   attempt = 0;
   connect();
 });
-$('logout').onclick = () => {
-  if (!confirm('確定要登出並清除這個瀏覽器上的密鑰嗎？')) return;
+$('logout').onclick = async () => {
+  $('settings').close();
+  if (!(await confirmDialog({ title: '登出？', body: '會清除這個瀏覽器上的閘道密鑰，下次要重新輸入。', ok: '登出 / 清除密鑰', danger: true }))) return;
   stopped = true;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(LAST_KEY);
@@ -374,6 +621,8 @@ $('logout').onclick = () => {
   state.workspaces = [];
   view.reset();
   chat.reset();
+  usage.hide();
+  needs.hide();
   const old = ws;
   ws = null;
   authed = false;

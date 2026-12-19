@@ -22,6 +22,14 @@
   <aside id="side">
     <button id="new-claude-btn" type="button" class="primary">＋ 新增 Claude 對話</button>
     <div id="sidebar"></div>
+    <div id="side-foot">
+      <button id="new-ws-btn" type="button">＋ 新增工作區</button>
+      <div class="foot-row">
+        <button id="needs-btn" type="button">待我處理<span id="needs-badge" class="nbadge hidden"></span></button>
+        <button id="usage-btn" type="button">用量</button>
+        <button id="settings-btn" type="button" title="設定" aria-label="設定">⚙</button>
+      </div>
+    </div>
   </aside>
   <div id="content">
     <header id="topbar">
@@ -31,7 +39,7 @@
       <span id="view-switch" class="seg hidden" role="group" aria-label="檢視方式">
         <button id="view-chat" type="button">對話</button><button id="view-term" type="button">終端</button>
       </span>
-      <button id="logout" type="button">登出 / 清除密鑰</button>
+      <button id="zoom-fit" type="button" class="hidden" title="字型大小符合視窗（Ctrl+= / Ctrl+- 調整，Ctrl+0 還原）">符合視窗</button>
     </header>
     <div id="termwrap">
       <div id="term" class="term"></div>
@@ -61,7 +69,16 @@
           </div>
         </div>
       </section>
-      <div id="toast" class="hidden"></div>
+      <section id="usage" class="panel hidden" aria-label="用量">
+        <div class="panel-head"><h2>用量</h2><span class="spacer"></span>
+          <button id="usage-refresh" type="button">↻ 重新整理</button><button id="usage-close" type="button" aria-label="關閉">✕</button></div>
+        <div id="usage-body" class="panel-body"></div>
+      </section>
+      <section id="needs" class="panel hidden" aria-label="待我處理">
+        <div class="panel-head"><h2>待我處理</h2><span class="spacer"></span><button id="needs-close" type="button" aria-label="關閉">✕</button></div>
+        <div id="needs-body" class="panel-body"></div>
+      </section>
+      <div id="toast" class="hidden" role="status"></div>
     </div>
   </div>
 </section>
@@ -81,6 +98,37 @@
     <div class="dlg-btns">
       <button id="nc-cancel" type="button">取消</button>
       <button id="nc-start" type="submit" class="primary">開始</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-title">
+  <form id="ask-form">
+    <h2 id="ask-title"></h2>
+    <p id="ask-body"></p>
+    <input id="ask-input" type="text" autocomplete="off" spellcheck="false" maxlength="200" aria-labelledby="ask-title">
+    <div class="dlg-btns">
+      <button id="ask-cancel" type="button">取消</button>
+      <button id="ask-ok" type="submit" class="primary">確定</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="settings" aria-labelledby="set-title">
+  <form id="set-form" method="dialog">
+    <h2 id="set-title">設定</h2>
+    <div class="label">通知</div>
+    <label class="check"><input id="set-notify" type="checkbox"> 瀏覽器通知</label>
+    <p id="set-notify-state" class="muted small"></p>
+    <div id="set-kinds" class="kinds"></div>
+    <label class="check"><input id="set-visible" type="checkbox"> 視窗開著時也通知</label>
+    <p class="muted small">關閉時，頁面在前景只會顯示提示與側欄徽章。</p>
+    <label class="label" for="set-font">終端字型大小（只改這個瀏覽器的顯示，不會改 Mac 的終端大小）</label>
+    <select id="set-font"></select>
+    <label class="label" for="set-claude-view">Claude 分頁預設顯示</label>
+    <select id="set-claude-view"><option value="chat">對話</option><option value="terminal">終端</option></select>
+    <div class="dlg-btns">
+      <button id="logout" type="button" class="danger">登出 / 清除密鑰</button>
+      <span class="spacer"></span>
+      <button id="set-close" type="submit" class="primary">完成</button>
     </div>
   </form>
 </dialog>

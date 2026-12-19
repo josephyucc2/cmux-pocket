@@ -8,7 +8,7 @@ use cmux_pocket_protocol::workspace::agent_lifecycle;
 use cmux_pocket_protocol::{display_cell_width, RenderGridFrame};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn spans(rows: &[(usize, usize, &str)]) -> Vec<Value> {
@@ -246,6 +246,87 @@ fn seed_latest(t: &mut Transcript, project: &Path) {
     t.assistant(vec![text(HOSTILE_REPLY)]);
 }
 
+const ANDROID_UUID: &str = "22222222-3333-4444-8555-666666666666";
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// The collector state file the gateway polls; rewritten every 5 s so it never goes stale (60 s).
+struct NeedsMe {
+    path: PathBuf,
+    items: Mutex<Vec<Value>>,
+}
+
+impl NeedsMe {
+    fn write(&self) {
+        let items = self.items.lock().unwrap().clone();
+        let body = json!({"version": 1, "updatedAt": iso(now_secs()), "items": items});
+        let tmp = self.path.with_extension("tmp"); // rename: the gateway never reads a half-written file
+        std::fs::write(&tmp, body.to_string()).expect("needs-me tmp");
+        std::fs::rename(&tmp, &self.path).expect("needs-me state");
+    }
+
+    fn set_waiting(&self, on: bool) {
+        let mut items = self.items.lock().unwrap();
+        items.retain(|i| i["category"] != "waiting");
+        if on {
+            // Backdated: the gateway alerts "waiting" only once it is >= 180 s old, so it fires on its next 5 s tick.
+            items.push(need("waiting", "等你回覆", "cmux-main", Some(CLAUDE_UUID), "Claude 關卡編輯器", "Bash 權限：rm -rf build/sprite-cache", now_secs() - 185));
+        }
+        drop(items);
+        self.write();
+    }
+}
+
+fn need(category: &str, label: &str, ws: &str, surface_uuid: Option<&str>, surface: &str, summary: &str, since: u64) -> Value {
+    json!({"category": category, "label": label, "workspace": {"id": null, "title": ws},
+        "surface": {"id": surface_uuid, "title": surface}, "since": iso(since), "summary": summary})
+}
+
+const CLAUDE_QUOTA: &str = r##"#!/bin/sh
+P=42
+for a in "$@"; do [ "$a" = "--fresh" ] && { sleep 1; P=43; }; done
+NOW=$(date +%s)
+cat <<EOF
+{"main":{"at":$NOW,"source":"live","usage":{"five_hour":{"pct":$P,"resets_at":"@H2@"},"seven_day":{"pct":18,"resets_at":"@D3@"},"weekly_scoped":{"Fable":{"pct":9,"resets_at":"@D3@"}}}},
+"b":{"at":$NOW,"source":"stale","note":"rate limited","usage":{"five_hour":{"pct":94,"resets_at":"@H1@"},"seven_day":{"pct":61,"resets_at":"@D3@"}}},
+"c":{"at":$NOW,"source":"live","usage":{"five_hour":{"pct":83,"resets_at":"@H2@"},"seven_day":{"pct":30,"resets_at":"@D3@"}}},
+"d":{"at":$NOW,"source":"none","note":"尚未登入","usage":null}}
+EOF
+"##;
+
+const CODEX_QUOTA: &str = r##"#!/bin/sh
+NOW=$(date +%s)
+cat <<EOF
+{"codex":{"at":$NOW,"source":"session","plan":"team","usage":{"five_hour":{"pct":5,"resets_at":"@H2@"},"seven_day":{"pct":12,"resets_at":"@D3@"}}}}
+EOF
+"##;
+
+/// Fake quota scripts (reset times baked in at startup) and a fake $HOME so no real email/burn data is read.
+fn write_usage_fixtures(tmp: &Path, home: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let now = now_secs();
+    let fill = |s: &str| {
+        s.replace("@H1@", &iso(now + 3600)).replace("@H2@", &iso(now + 7200)).replace("@D3@", &iso(now + 3 * 86400))
+    };
+    let script = |name: &str, body: &str| {
+        let p = tmp.join(name);
+        std::fs::write(&p, fill(body)).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    // b and c share a login on purpose (the client shows a "same login" warning); d has none.
+    for (rel, email) in [(".claude.json", "main@example.com"), (".claude-b/.claude.json", "shared@example.com"), (".claude-c/.claude.json", "shared@example.com")] {
+        let p = home.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, json!({"oauthAccount": {"emailAddress": email}}).to_string()).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".config/claude-quota")).unwrap();
+    std::fs::write(home.join(".config/claude-quota/burn.json"), json!({"until": iso(now + 3 * 86400)}).to_string()).unwrap();
+    (script("claude-quota.sh", CLAUDE_QUOTA), script("codex-quota.sh", CODEX_QUOTA))
+}
+
 /// Builds the project dir, the Claude config dir and the Claude surface; returns the surface id.
 async fn setup_claude(backend: &MockCmuxBackend, tmp: &Path) -> (String, PathBuf, PathBuf) {
     let project = tmp.join("project");
@@ -305,7 +386,17 @@ enum Phase {
 
 /// Reacts to what the gateway types into the Claude surface. The tree poller picks up lifecycle
 /// changes within its 2 s (10 s when nothing is watched) interval, so agent_state lags by that.
-async fn fake_claude(backend: Arc<MockCmuxBackend>, surface: String, project: PathBuf, path: PathBuf) {
+async fn fake_claude(backend: Arc<MockCmuxBackend>, gateway: Arc<CmuxGateway>, needs: Arc<NeedsMe>, surface: String, project: PathBuf, path: PathBuf) {
+    let completed = |reply: String| {
+        let (gateway, surface) = (gateway.clone(), surface.clone());
+        async move {
+            let body: String = reply.chars().take(60).collect();
+            gateway
+                .broadcast_event("agent.session.completed", json!({"event_id": uuid::Uuid::new_v4().to_string(), "workspace_id": "ws-main",
+                    "surface_id": surface, "agent_kind": "claude", "category": "turn-complete", "body": body, "content_update": false}))
+                .await;
+        }
+    };
     let mut t = Transcript { path, clock: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() };
     let (mut seen, mut draft, mut phase) = (0usize, String::new(), Phase::Idle);
     loop {
@@ -318,14 +409,17 @@ async fn fake_claude(backend: Arc<MockCmuxBackend>, surface: String, project: Pa
             phase = match (std::mem::replace(&mut phase, Phase::Idle), input.as_str()) {
                 (Phase::Menu(saved), d @ ("1" | "2" | "3")) => {
                     backend.set_screen_text(&surface, &saved);
-                    if d == "3" {
+                    let reply = if d == "3" {
                         t.result("toolu_menu", "The user doesn't want to proceed with this tool use. The tool use was rejected.", true);
-                        t.assistant(vec![text("好的，我不會刪除快取。要換個方式清理嗎？")]);
+                        "好的，我不會刪除快取。要換個方式清理嗎？"
                     } else {
                         t.result("toolu_menu", "已刪除 build/sprite-cache", false);
-                        t.assistant(vec![text("快取已清掉，下次打包會重新產生圖集。")]);
-                    }
+                        "快取已清掉，下次打包會重新產生圖集。"
+                    };
+                    t.assistant(vec![text(reply)]);
                     set_life(&backend, agent_lifecycle::IDLE);
+                    needs.set_waiting(false);
+                    completed(reply.to_string()).await;
                     Phase::Idle
                 }
                 (p @ Phase::Menu(_), _) => p,
@@ -359,23 +453,34 @@ async fn fake_claude(backend: Arc<MockCmuxBackend>, surface: String, project: Pa
                 let saved = backend.read_screen_text(&surface, 120).await.unwrap_or_default();
                 backend.set_screen_text(&surface, &permission_screen(&project));
                 set_life(&backend, agent_lifecycle::NEEDS_INPUT);
+                needs.set_waiting(true);
                 phase = Phase::Menu(saved);
             } else {
                 let short: String = d.chars().take(40).collect();
-                t.assistant(vec![thinking("先理解需求，再回覆。"), text(&format!("收到：{short}\n\n- 我會先檢查 `src/LevelEditor.ts`\n- 再回報結果"))]);
+                let reply = format!("收到：{short}\n\n- 我會先檢查 `src/LevelEditor.ts`\n- 再回報結果");
+                t.assistant(vec![thinking("先理解需求，再回覆。"), text(&reply)]);
                 set_life(&backend, agent_lifecycle::IDLE);
+                completed(reply).await;
             }
         }
     }
 }
 
-#[tokio::main]
-async fn main() {
-    let port: u16 = std::env::var("WEB_MOCK_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(18190);
-    let token = std::env::var("WEB_MOCK_TOKEN").unwrap_or_else(|_| "mock-token".into());
+fn main() {
     let tmp = std::env::temp_dir().join(format!("cmux-web-mock-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
+    // Before any thread exists: the gateway reads emails/burn.json/thumbnail cache through $HOME.
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).expect("fake home");
+    std::env::set_var("HOME", &home);
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(run(tmp, home));
+}
+
+async fn run(tmp: PathBuf, home: PathBuf) {
+    let port: u16 = std::env::var("WEB_MOCK_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(18190);
+    let token = std::env::var("WEB_MOCK_TOKEN").unwrap_or_else(|_| "mock-token".into());
     let missing = tmp.join("no-such-command");
+    let (quota, codex_quota) = write_usage_fixtures(&tmp, &home);
 
     let backend = Arc::new(MockCmuxBackend::new());
     backend.set_frame_override("surf-main-1", Some(rich_frame()));
@@ -385,22 +490,43 @@ async fn main() {
     // A second candidate folder for the new-session dialog.
     let android_dir = tmp.join("android-app");
     std::fs::create_dir_all(&android_dir).expect("android dir");
-    backend
+    let android = backend
         .create_surface("ws-android", Some("android-app"), Some("terminal"), android_dir.to_str(), None)
         .await
         .expect("android surface");
-    tokio::spawn(fake_claude(backend.clone(), claude_id.clone(), project.clone(), transcript));
+    backend.set_surface_uuid(&android.id, ANDROID_UUID);
+
+    let now = now_secs();
+    let needs = Arc::new(NeedsMe {
+        path: tmp.join("needs-me.json"),
+        items: Mutex::new(vec![
+            need("long", "跑太久", "android-dev", Some(ANDROID_UUID), "android-app", "Gradle 建置已執行 25 分鐘", now - 1500),
+            json!({"category": "stuck", "label": "卡住", "kind": "worker", "cwd": "/Users/dev/worker-a",
+                "workspace": {"id": null, "title": "/Users/dev/worker-a"}, "surface": {"id": null, "title": "worker-a"},
+                "since": iso(now - 180), "summary": "等待鎖定 3 分鐘"}),
+            need("done", "做完待看", "cmux-main", Some(CLAUDE_UUID), "Claude 關卡編輯器", "圖集已打包完成", now - 1200),
+        ]),
+    });
+    needs.write();
+    let n = needs.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            n.write();
+        }
+    });
 
     let gateway = Arc::new(
         CmuxGateway::new("127.0.0.1", port, &token, backend.clone())
             .expect("gateway")
             .with_uploads_root(tmp.join("uploads"))
             .with_updates_dir(tmp.join("updates"))
-            .with_needs_me_state(tmp.join("needs-me.json"))
+            .with_needs_me_state(needs.path.clone())
             .with_needs_me_command(missing.clone())
-            .with_quota_command(missing.clone())
-            .with_codex_quota_command(missing),
+            .with_quota_command(quota)
+            .with_codex_quota_command(codex_quota),
     );
+    tokio::spawn(fake_claude(backend.clone(), gateway.clone(), needs.clone(), claude_id.clone(), project.clone(), transcript));
     let listener = gateway.start().await.expect("bind");
 
     let live = backend.clone();
@@ -416,6 +542,7 @@ async fn main() {
     });
 
     println!("claude surface: {claude_id}  project: {}", project.display());
+    println!("needs-me state: {}", needs.path.display());
     println!("web mock: http://127.0.0.1:{port}/  token: {token}  (Ctrl+C to stop)");
     tokio::select! {
         _ = gateway.clone().run_with_listener(listener) => {}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GridEngine, cellWidth } from "../term.js";
+import { GridEngine, cellWidth, textOfRows } from "../term.js";
 
 const F = "cmux.render-grid.v1";
 const full = (o = {}) => ({ format: F, surface_id: "s", state_seq: 1, render_epoch: "e1", columns: 6, rows: 3, full: true, ...o });
@@ -106,4 +106,24 @@ test("reset", () => {
   e.reset();
   assert.equal(e.syncState, "empty");
   assert.equal(e.applyFrame(delta()), "need_replay");
+});
+
+const mk = (s) => [...s].map((ch) => ({ ch }));
+const rowsOf = (...ss) => ss.map(mk);
+
+test("textOfRows: single row, inclusive end, trailing spaces trimmed", () => {
+  const rows = rowsOf("hello   ");
+  assert.equal(textOfRows(rows, { line: 0, col: 1 }, { line: 0, col: 3 }), "ell");
+  assert.equal(textOfRows(rows, { line: 0, col: 3 }, { line: 0, col: 7 }), "lo");
+});
+
+test("textOfRows: reversed anchors and multi-row stream selection", () => {
+  const rows = rowsOf("abcd", "efgh", "ijkl");
+  assert.equal(textOfRows(rows, { line: 2, col: 1 }, { line: 0, col: 2 }), "cd\nefgh\nij");
+});
+
+test("textOfRows: wide-char continuation cells skipped; missing rows empty", () => {
+  const rows = [[{ ch: "a" }, { ch: "你" }, { ch: "" }, { ch: "b" }]];
+  assert.equal(textOfRows(rows, { line: 0, col: 0 }, { line: 0, col: 3 }), "a你b");
+  assert.equal(textOfRows(rows, { line: 0, col: 2 }, { line: 2, col: 0 }), "b\n\n");
 });

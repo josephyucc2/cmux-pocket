@@ -27,7 +27,7 @@ async function waitHttp(url, ms = 15000) {
   throw new Error("timeout waiting " + url);
 }
 const killAll = () => { for (const p of procs) try { p.kill("SIGKILL"); } catch {} };
-const hardStop = setTimeout(() => { console.error("overall timeout"); killAll(); process.exit(2); }, 300000);
+const hardStop = setTimeout(() => { console.error("overall timeout"); killAll(); process.exit(2); }, 480000);
 
 const userDir = mkdtempSync(join(tmpdir(), "pocket-chrome-"));
 try {
@@ -63,6 +63,8 @@ try {
   await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Log.enable");
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
   // Record outgoing RPCs (never the auth frame, so no token in the record).
+  // Stub Notification before the app loads: proves permission is never asked on load, and records what is posted.
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__asked=0;window.__notes=[];window.Notification=class{constructor(t,o){this.title=t;this.body=o&&o.body;this.tag=o&&o.tag;this.closed=false;window.__notes.push(this);}close(){this.closed=true;}static async requestPermission(){window.__asked++;window.Notification.permission='granted';return 'granted';}};window.Notification.permission='default';" });
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__sent=[];const s=WebSocket.prototype.send;WebSocket.prototype.send=function(d){window.__ws=this;try{const m=JSON.parse(d);if(m.method)window.__sent.push({method:m.method,params:m.params});}catch{}return s.call(this,d);};" });
   await cdp("Page.navigate", { url: URL0 });
   await until("!!document.getElementById('token') && !document.getElementById('login').classList.contains('hidden')");
@@ -92,6 +94,48 @@ try {
   await shot("05-scrollback");
   await js("document.getElementById('pill').click(); true");
   check("pill returns to bottom", await until("__pocket.view.scrollOffset===0"));
+
+  // ---------- phase 3: deflate, selection copy, IME position, zoom ----------
+  check("deflate negotiated, binary frames inflated", await js("__pocket.state.compression==='deflate' && __pocket.state.binaryFrames>0"), await js("[__pocket.state.compression, __pocket.state.binaryFrames]"));
+  await js("window.__clip=[]; Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async (t) => { window.__clip.push(t); }, readText: async () => ''}}); true");
+  const cell = async (row, col) => js("(() => { const v = __pocket.view, r = v.canvas.getBoundingClientRect(); return {x: r.left + (" + col + " + 0.5) * v.cw, y: r.top + (" + row + " + 0.5) * v.ch}; })()");
+  const drag = async (a, b) => {
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: a.x, y: a.y, button: "left", buttons: 1, clickCount: 1 });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, button: "left", buttons: 1 });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: b.x, y: b.y, button: "left", buttons: 1 });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", buttons: 0, clickCount: 1 });
+  };
+  await drag(await cell(0, 0), await cell(0, 20));
+  check("mouse drag selects terminal text", await js("__pocket.view.hasSelection && __pocket.view.selectionText()==='cmux web mock: styles'"), await js("__pocket.view.selectionText()"));
+  await shot("22-selection");
+  const c0 = await cell(0, 5);
+  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: c0.x, y: c0.y, button: "right", buttons: 2, clickCount: 1 });
+  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: c0.x, y: c0.y, button: "right", buttons: 0, clickCount: 1 });
+  check("right-click copies the selection", await until("window.__clip.includes('cmux web mock: styles') && !__pocket.view.hasSelection"), await js("window.__clip"));
+  await drag(await cell(1, 0), await cell(2, 4));
+  await js("document.getElementById('kbd').focus(); true");
+  const inN = sent + ".filter(m=>m.method==='mobile.terminal.input').length";
+  const in0 = await js(inN);
+  await key("C", "KeyC", 67, 10); // Ctrl+Shift+C
+  check("Ctrl+Shift+C copies multi-row selection, sends nothing", await until("window.__clip.includes('red 16-color\\ngreen')") && (await js(inN)) === in0, await js("window.__clip"));
+  await key("c", "KeyC", 67, 2); // Ctrl+C
+  check("Ctrl+C still interrupts", await until(sent + ".slice(-3).some(m=>m.method==='mobile.terminal.input' && m.params.text==='\\x03')"));
+  await cdp("Input.imeSetComposition", { text: "ㄘ", selectionStart: 1, selectionEnd: 1 });
+  check("IME textarea sits on the terminal cursor", await js("(() => { const k = document.getElementById('kbd').getBoundingClientRect(), c = __pocket.view.cursorRect(); return Math.abs(k.top - c.top) < 2 && Math.abs(k.left - c.left) < 2 && __pocket.view.engine.cursor.row === 13; })()"), await js("[document.getElementById('kbd').getBoundingClientRect().toJSON(), __pocket.view.cursorRect()]"));
+  await cdp("Input.insertText", { text: "測" });
+  const f0 = await js("__pocket.view.fontSize");
+  await key("=", "Equal", 187, 2); // Ctrl+=
+  const f1 = await js("__pocket.view.fontSize");
+  await key("-", "Minus", 189, 2); // Ctrl+-
+  await key("-", "Minus", 189, 2);
+  const f2 = await js("__pocket.view.fontSize");
+  check("Ctrl+= / Ctrl+- zoom the font only", f1 === f0 + 1 && f2 === f0 - 1 && (await js("JSON.parse(localStorage.getItem('cmuxPocket.settings')).zoom.size")) === f0 - 1, { f0, f1, f2 });
+  await js("document.getElementById('zoom-fit').click(); true");
+  check("fit-to-window toggle", await until("__pocket.settings.zoom && __pocket.settings.zoom.fit && document.getElementById('zoom-fit').classList.contains('on') && __pocket.view.fontSize > " + f0), await js("__pocket.view.fontSize"));
+  await shot("23-zoom-fit");
+  await key("0", "Digit0", 48, 2); // Ctrl+0
+  check("Ctrl+0 restores auto size", await until("__pocket.settings.zoom===null && __pocket.view.fontSize===" + f0));
+  check("zoom / copy never report a viewport", !(await js(sent + ".some(m=>/viewport/.test(m.method))")));
 
   await clickSurf("#3 tests");
   await until("__pocket.view.engine.hasBaseline && __pocket.view.engine.activeScreen==='alternate'");
@@ -263,6 +307,94 @@ try {
   const noDupExpr = "(() => { const ids = __pocket.chat.items(); const users = [...document.querySelectorAll('#chat-list .row.user')].filter(e => e.textContent.includes('斷線時的回覆')); return new Set(ids).size === ids.length && " + JSON.stringify(ids0) + ".every(i => ids.includes(i)) && users.length === 1 && !users[0].classList.contains('pending') && " + replied("斷線時的回覆") + " === 1; })()";
   check("chat reconnect: no duplicated or lost items", await until(noDupExpr, 15000), await js("(() => { const ids = __pocket.chat.items(); return {n: ids.length, unique: new Set(ids).size, before: " + ids0.length + ", replies: " + replied("斷線時的回覆") + "}; })()"));
   await shot("21-chat-reconnected");
+
+  // ---------- phase 3: usage page ----------
+  check("permission never asked on load", (await js("window.__asked")) === 0);
+  await js("document.getElementById('usage-btn').click(); true");
+  check("usage page lists main/b/c/d/codex", await until("[...document.querySelectorAll('#usage .u-card')].map(c => c.dataset.alias).join(',')==='main,b,c,d,codex'", 15000), await js("document.getElementById('usage-body').textContent.slice(0, 300)"));
+  const ut = await js("(() => { const t = (a) => document.querySelector('#usage .u-card[data-alias=' + a + ']').textContent; return {main: t('main'), b: t('b'), c: t('c'), d: t('d'), codex: t('codex'), crit: !!document.querySelector('.u-card[data-alias=b] .u-fill.warn') && !!document.querySelector('.u-card[data-alias=main] .u-fill.calm'), warn: !!document.querySelector('.u-card[data-alias=c] .u-fill.warn'), body: document.getElementById('usage-body').textContent}; })()");
+  check("usage: %, reset times, stale / none / same login / burn", ut.main.includes("42%") && ut.main.includes("重置（還有") && ut.main.includes("Fable") && ut.b.includes("舊資料") && ut.b.includes("和 c 是同一個登入") && ut.d.includes("查不到") && ut.d.includes("尚未登入") && ut.codex.includes("team") && ut.crit && ut.warn && ut.body.includes("衝刺模式到"), ut);
+  await shot("24-usage");
+  await js("document.getElementById('usage-refresh').click(); true");
+  check("refresh sends fresh:true", await until(sent + ".some(m=>m.method==='usage.accounts' && m.params.fresh===true)") && await until("document.querySelector('#usage .u-card[data-alias=main]').textContent.includes('43%')", 15000));
+  await js("document.getElementById('usage-refresh').click(); true");
+  check("second refresh within 60 s shows the throttle message", await until("document.querySelector('#usage .u-notice') && document.querySelector('#usage .u-notice').textContent.includes('每 60 秒只能強制更新一次')") && (await js(sent + ".filter(m=>m.method==='usage.accounts' && m.params.fresh===true).length")) === 1);
+  await until("!document.getElementById('usage-refresh').disabled", 10000);
+  await shot("25-usage-throttle");
+  await js("document.getElementById('usage-close').click(); true");
+
+  // ---------- phase 3: needs-me board + notifications ----------
+  check("needs-me badge + sidebar tags", await until("document.getElementById('needs-badge').textContent==='1' && [...document.querySelectorAll('.surf')].some(r => r.textContent.includes('android-app') && r.querySelector('.ntag.long')) && [...document.querySelectorAll('.surf')].some(r => r.textContent.includes('Claude 關卡編輯器') && r.querySelector('.ntag.done'))", 10000), await js("[document.getElementById('needs-badge').textContent, [...document.querySelectorAll('.ntag')].map(t => t.textContent)]"));
+  await js("document.getElementById('needs-btn').click(); true");
+  check("待我處理 list grouped", await until("[...document.querySelectorAll('#needs .n-group')].map(h => h.textContent.replace(/（.*/, '')).join(',')==='卡住,做完待看,跑太久'") && await js("document.getElementById('needs-body').textContent.includes('/Users/dev/worker-a')"), await js("document.getElementById('needs-body').textContent"));
+  await shot("26-needs");
+  await js("[...document.querySelectorAll('#needs .n-item.go')].find(b => b.textContent.includes('android-app')).click(); true");
+  check("needs-me row opens its tab", await until("document.getElementById('needs').classList.contains('hidden') && document.querySelector('.surf.sel') && document.querySelector('.surf.sel').textContent.includes('android-app')"));
+  await js("document.getElementById('settings-btn').click(); true");
+  await until("document.getElementById('settings').open");
+  await js("document.getElementById('set-notify').click(); true");
+  check("notification toggle asks permission once", await until("__pocket.settings.notify===true && window.__asked===1 && !document.querySelector('#set-kinds input[data-kind=waiting]').disabled"));
+  await js("document.getElementById('set-visible').click(); true");
+  await shot("30-settings");
+  await js("document.getElementById('set-close').click(); true");
+  await clickSurf("Claude 關卡編輯器");
+  await until(chatShown + " && document.getElementById('chat-status-text').textContent==='閒置'", 12000);
+  await js("document.getElementById('composer-input').focus(); true");
+  await cdp("Input.insertText", { text: "通知測試" });
+  await key("Enter", "Enter", 13, 0, "\r");
+  await sleep(300);
+  await clickSurf("logcat");
+  check("agent completion -> notification", await until("window.__notes.some(n => n.tag.startsWith('done:') && n.title.includes('Claude 關卡編輯器') && (n.body || '').includes('收到'))", 15000), await js("window.__notes.map(n => [n.title, n.body, n.tag])"));
+  await js("window.__notes.find(n => n.tag.startsWith('done:')).onclick(); true");
+  check("clicking the notification focuses that tab", await until("__pocket.state.selected===" + JSON.stringify(claudeId)));
+  await until(chatShown + " && document.getElementById('chat-status-text').textContent==='閒置'", 12000);
+  await js("document.getElementById('composer-input').focus(); true");
+  await cdp("Input.insertText", { text: "再開一次權限選單" });
+  await key("Enter", "Enter", 13, 0, "\r");
+  check("needs-me waiting alert -> notification", await until("window.__notes.some(n => n.tag.startsWith('needs:') && n.tag.includes('|waiting|') && n.title.startsWith('等你回覆 · ') && (n.body || '').includes('已等'))", 25000), await js("window.__notes.map(n => [n.title, n.body, n.tag])"));
+  check("badge counts the waiting item", await until("document.getElementById('needs-badge').textContent==='2'", 10000));
+  await shot("27-notification-alert");
+  await until("document.querySelectorAll('#chat-prompt .opt').length >= 3", 10000);
+  await js("document.querySelector('#chat-prompt .opt').click(); true");
+  check("answered alert's notification is closed", await until("window.__notes.filter(n => n.tag.includes('|waiting|')).every(n => n.closed)", 25000));
+
+  // ---------- phase 3: workspace / tab management ----------
+  const askOpen = "document.getElementById('ask').open";
+  const answer = async (value) => { await until(askOpen); if (value !== undefined) await js("document.getElementById('ask-input').value = " + JSON.stringify(value) + "; true"); await js("document.getElementById('ask-ok').click(); true"); };
+  const head = (name) => "[...document.querySelectorAll('.ws-head')].find(h => h.querySelector('.ws-name').textContent===" + JSON.stringify(name) + ")";
+  const actBtn = (rowExpr, label) => js("(() => { " + rowExpr.replace(/^/, "const r = ") + "; r.querySelector('.act[title=" + JSON.stringify(label) + "]').click(); return true; })()");
+  await js("document.getElementById('new-ws-btn').click(); true");
+  await answer("測試工作區");
+  check("create workspace with mutation id", await until(sent + ".some(m=>m.method==='mobile.workspace.create' && m.params.name==='測試工作區' && typeof m.params.mutation_id==='string')") && await until("!!" + head("測試工作區"), 10000));
+  await actBtn(head("測試工作區"), "新增終端分頁");
+  check("new terminal tab in that workspace, selected", await until(sent + ".some(m=>m.method==='mobile.surface.create' && m.params.type==='terminal' && !m.params.launch && typeof m.params.mutation_id==='string')") && await until("(() => { const s = document.querySelector('.surf.sel'); return s && s.textContent.includes('#1 zsh') && __pocket.state.view==='terminal'; })()", 15000));
+  await shot("28-tab-created");
+  const selRow = "document.querySelector('.surf.sel')";
+  await actBtn(selRow, "重新命名分頁");
+  check("rename dialog prefilled", await until(askOpen + " && document.getElementById('ask-input').value==='zsh'"));
+  await answer("建置機");
+  check("rename tab", await until(sent + ".some(m=>m.method==='mobile.surface.rename' && m.params.title==='建置機')") && await until(selRow + " && " + selRow + ".textContent.includes('#1 建置機')", 10000));
+  await actBtn(head("測試工作區"), "重新命名工作區");
+  await answer("測試工作區2");
+  check("rename workspace", await until("!!" + head("測試工作區2"), 10000) && await js(sent + ".some(m=>m.method==='mobile.workspace.rename' && m.params.name==='測試工作區2')"));
+  await actBtn(selRow, "關閉分頁");
+  check("close tab asks in an in-page dialog, process warning", await until(askOpen + " && document.getElementById('ask-body').textContent.includes('正在執行的程式會被結束') && document.getElementById('ask-ok').classList.contains('danger')"), await js("document.getElementById('ask-body').textContent"));
+  await shot("29-close-confirm");
+  await js("document.getElementById('ask-cancel').click(); true");
+  await sleep(300);
+  check("cancel sends nothing", !(await js(sent + ".some(m=>m.method==='mobile.surface.close')")) && await js(selRow + ".textContent.includes('建置機')"));
+  await actBtn(selRow, "關閉分頁");
+  await answer();
+  check("close tab", await until(sent + ".some(m=>m.method==='mobile.surface.close' && typeof m.params.mutation_id==='string')") && await until("![...document.querySelectorAll('.surf')].some(r => r.textContent.includes('建置機')) && __pocket.state.selected===null", 10000));
+  await actBtn(head("測試工作區2"), "關閉工作區");
+  check("close workspace dialog names the tab count", await until(askOpen + " && document.getElementById('ask-body').textContent.includes('0 個分頁會全部關閉')"));
+  await answer();
+  check("close workspace", await until(sent + ".some(m=>m.method==='mobile.workspace.close')") && await until("!" + head("測試工作區2"), 10000));
+  // settings: font + default Claude view
+  await js("document.getElementById('settings-btn').click(); true");
+  await js("{ const s = document.getElementById('set-claude-view'); s.value = 'terminal'; s.dispatchEvent(new Event('change')); const f = document.getElementById('set-font'); f.value = '16'; f.dispatchEvent(new Event('change')); } true");
+  check("settings saved (font, Claude default view)", await js("(() => { const s = JSON.parse(localStorage.getItem('cmuxPocket.settings')); return s.claudeView==='terminal' && s.zoom.size===16 && __pocket.view.fontSize===16; })()"));
+  await js("{ const s = document.getElementById('set-claude-view'); s.value = 'chat'; s.dispatchEvent(new Event('change')); const f = document.getElementById('set-font'); f.value = 'auto'; f.dispatchEvent(new Event('change')); document.getElementById('set-close').click(); } true");
   await clickSurf("logcat");
 
   check("never reports viewport", !(await js(sent + ".some(m=>/viewport/.test(m.method))")));
@@ -274,7 +406,9 @@ try {
   await sleep(500);
   await shot("09-reconnected");
 
-  await js("window.confirm = () => true; document.getElementById('logout').click(); true");
+  await js("document.getElementById('settings-btn').click(); document.getElementById('logout').click(); true");
+  await until("document.getElementById('ask').open");
+  await js("document.getElementById('ask-ok').click(); true");
   check("logout clears token", await until("localStorage.getItem('cmuxPocket.token')===null && !document.getElementById('login').classList.contains('hidden')"));
   await shot("10-logout");
   check("no page errors", errors.length === 0, errors);
