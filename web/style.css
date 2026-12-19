@@ -270,7 +270,6 @@ audio.pv-media { width: min(520px, 90%); }
 .att.error .att-sub { color: var(--red); }
 .att progress { width: 120px; height: 6px; }
 .att-x { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border-radius: 50%; font-size: 11px; line-height: 1; }
-#chat { position: relative; }
 .drop-overlay { position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
   background: rgba(61, 46, 115, 0.55); border: 2px dashed var(--primary); border-radius: 8px; color: var(--on-surface);
   font-size: 18px; pointer-events: none; }
