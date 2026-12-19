@@ -6,7 +6,7 @@ import { formatSize } from './preview.js';
 import {
   agentStatus, statusLabel, mergeChatItems, buildChatRows, dropMatched, composeMessage, canSendNow, attachmentPaths, anyUploading, canSend, uploadPercent, withoutSent, composerButtons,
   downloadablePath, scanPaths, isImagePath, CHAT_IMAGE_PREFIX, realFilePath, toolLabel, modelLabel, MODEL_OPTIONS, EFFORTS,
-  currentModelOption, modelOptionLabel, SLASH_COMMANDS, slashMatches, promptAnswerable, promptFoldKey,
+  currentModelOption, modelOptionLabel, groupToolRows, groupSummary, SLASH_COMMANDS, slashMatches, promptAnswerable, promptFoldKey,
   CLAUDE_ACCOUNTS, normalizeClaudeAccount, pushRecentFolder, claudeCwdCandidates, classifyClaudeStartError, startErrorText,
 } from './chatlogic.js';
 
@@ -42,7 +42,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
       items: [], cursor: null, sessionId: null, hasSession: false, loaded: false, pending: [], draft: '',
       model: null, effort: null, defaultModel: null, mode: null, unsupported: new Set(), commands: null,
       awaiting: false, prompt: null, promptKey: null, promptChanged: false, answering: false, answeredAt: 0,
-      expanded: new Set(), promptOpen: new Set(), showRows: PAGE_ROWS, sending: false, sendingNow: false,
+      expanded: new Set(), groupsOpen: new Set(), promptOpen: new Set(), showRows: PAGE_ROWS, sending: false, sendingNow: false,
       stopping: false, modelBusy: false, busy: Promise.resolve(), live: 0, attachments: [], upq: Promise.resolve(),
     });
     return surfaces.get(sid);
@@ -388,6 +388,18 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     md.append(renderMarkdown(text, { pathOf: downloadablePath, scan: scanPaths }));
     return md;
   }
+  // One muted line per run of tool / thinking rows; expanding it shows the cards (cached row nodes) as before.
+  function groupNode(g, s, children) {
+    const d = el('details', 'tgroup');
+    d.open = s.groupsOpen.has(g.key);
+    d.addEventListener('toggle', () => { d.open ? s.groupsOpen.add(g.key) : s.groupsOpen.delete(g.key); });
+    const sum = el('summary');
+    sum.append(el('span', 'tgroup-label', groupSummary(g.rows)), el('span', 'tgroup-chev', '›'));
+    const body = el('div', 'tgroup-body');
+    body.append(...children);
+    d.append(sum, body);
+    return d;
+  }
   function rowNode(row, s) {
     const wrap = el('div', 'row ' + row.type + (row.pending ? ' pending' : ''));
     if (row.type === 'user') {
@@ -443,13 +455,14 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
       nodes.push(more);
     }
     const seen = new Set();
-    for (const row of rows.slice(start)) {
+    const nodeOf = (row) => {
       const sig = JSON.stringify(row);
       let c = nodeCache.get(row.key);
       if (!c || c.sig !== sig) { if (c) revokeThumbs(c.node); c = { sig, node: rowNode(row, s) }; nodeCache.set(row.key, c); }
       seen.add(row.key);
-      nodes.push(c.node);
-    }
+      return c.node;
+    };
+    for (const item of groupToolRows(rows.slice(start))) nodes.push(item.type === 'group' ? groupNode(item, s, item.rows.map(nodeOf)) : nodeOf(item));
     for (const [k, c] of nodeCache) if (!seen.has(k)) { revokeThumbs(c.node); nodeCache.delete(k); }
     const top = list.scrollTop;
     list.replaceChildren(...nodes);
@@ -469,13 +482,12 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     const st = status();
     $('chat-status').className = 'chat-status ' + st;
     $('chat-status-text').textContent = statusLabel(st) || '狀態未知';
-    $('chat-model').textContent = s.model ? modelLabel(s.model) + (s.effort ? ' · ' + s.effort : '') : '';
     for (const id of ['chat-mode', 'chat-model-select', 'chat-effort']) $(id).classList.toggle('hidden', !s.hasSession);
-    options($('chat-mode'), s.mode ? null : '模式：讀不到', MODES.map(([v, t]) => [v, '模式：' + t + (s.unsupported.has(v) ? '（不支援）' : ''), s.unsupported.has(v)]));
+    options($('chat-mode'), s.mode ? null : '模式：讀不到', MODES.map(([v, t]) => [v, t + (s.unsupported.has(v) ? '（不支援）' : ''), s.unsupported.has(v)]));
     $('chat-mode').value = s.mode || '';
     const cm = currentModelOption(s.model, s.defaultModel);
-    options($('chat-model-select'), s.modelBusy ? '切換中…' : '模型…', MODEL_OPTIONS.map((m) => [m, modelOptionLabel(m) + (m === cm ? ' ✓' : '')]));
-    options($('chat-effort'), '思考強度…', EFFORTS.map((e) => [e, e + (e === s.effort ? ' ✓' : '')]));
+    options($('chat-model-select'), s.modelBusy ? '切換中…' : s.model ? modelLabel(s.model) : '模型', MODEL_OPTIONS.map((m) => [m, modelOptionLabel(m) + (m === cm ? ' ✓' : '')]));
+    options($('chat-effort'), s.effort || '思考強度', EFFORTS.map((e) => [e, e + (e === s.effort ? ' ✓' : '')]));
     $('chat-model-select').disabled = $('chat-effort').disabled = s.modelBusy;
   }
 
@@ -520,14 +532,17 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     const st = status();
     const ta = $('composer-input');
     ta.disabled = s.awaiting;
-    ta.placeholder = s.awaiting ? '請先回應上面的選單' : '輸入訊息：Enter 送出、Shift+Enter 換行、輸入 / 看指令';
+    ta.placeholder = s.awaiting ? '請先回應上面的選單' : '輸入訊息，/ 看指令';
+    ta.title = 'Enter 送出、Shift+Enter 換行';
     const mode = composerButtons(st === 'working', s.draft, s.attachments.filter((a) => a.status === 'done'));
     $('composer-stop').classList.toggle('hidden', mode === 'send');
     $('composer-send').classList.toggle('hidden', mode === 'stop');
     $('composer-send').disabled = !canSend(s.draft, s.attachments, s);
     $('composer-attach').disabled = s.awaiting;
     renderAttachments(s);
-    $('composer-send').textContent = s.sending ? '送出中…' : mode === 'stop_and_send' ? '排入佇列' : '送出';
+    const sendLabel = s.sending ? '送出中…' : mode === 'stop_and_send' ? '排入佇列' : '送出';
+    $('composer-send').title = sendLabel;
+    $('composer-send').setAttribute('aria-label', sendLabel);
     $('composer-now').classList.toggle('hidden', !canSendNow(st, s.awaiting, s.pending.map((p) => p.queued)));
     $('composer-now').disabled = s.sendingNow;
     renderSlash();

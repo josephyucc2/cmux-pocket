@@ -20,27 +20,27 @@
 </section>
 <section id="main" class="hidden">
   <aside id="side">
-    <button id="new-claude-btn" type="button" class="primary">＋ 新增 Claude 對話</button>
+    <div id="side-top">
+      <button id="new-claude-btn" type="button" class="side-item"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>新增 Claude 對話</span></button>
+      <button id="new-ws-btn" type="button" class="side-item"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25a1 1 0 0 1 1-1h3l1.5 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z"/><path d="M8 7.5v3.5M6.25 9.25h3.5"/></svg><span>新增工作區</span></button>
+    </div>
     <div id="sidebar"></div>
     <div id="side-foot">
-      <button id="new-ws-btn" type="button">＋ 新增工作區</button>
-      <button id="macclip-btn" type="button" title="把文字或圖片放進 Mac 的剪貼簿">傳到 Mac 剪貼簿</button>
-      <div class="foot-row">
-        <button id="needs-btn" type="button">待我處理<span id="needs-badge" class="nbadge hidden"></span></button>
-        <button id="usage-btn" type="button">用量</button>
-        <button id="settings-btn" type="button" title="設定" aria-label="設定">⚙</button>
-      </div>
+      <button id="needs-btn" type="button" class="side-item"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1 1H3z"/><path d="M6.75 14.25h2.5"/></svg><span>待我處理</span><span id="needs-badge" class="nbadge hidden"></span></button>
+      <button id="usage-btn" type="button" class="side-item"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5h11M4.5 11V8M8 11V4M11.5 11V6.5"/></svg><span>用量</span></button>
+      <button id="macclip-btn" type="button" class="side-item" title="把文字或圖片放進 Mac 的剪貼簿"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.25" y="2.75" width="9.5" height="11.5" rx="1.5"/><path d="M6 2.75V1.75h4v1M5.75 7h4.5M5.75 9.75h3"/></svg><span>傳到 Mac 剪貼簿</span></button>
+      <button id="settings-btn" type="button" class="side-item" title="設定" aria-label="設定"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.25"/><path d="M8 1.75v1.75M8 12.5v1.75M1.75 8H3.5M12.5 8h1.75M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/></svg><span>設定</span></button>
     </div>
   </aside>
   <div id="content">
     <header id="topbar">
-      <span id="conn-dot" class="dot"></span>
-      <span id="conn-text"></span>
       <span id="surface-title"></span>
-      <span id="view-switch" class="seg hidden" role="group" aria-label="檢視方式">
-        <button id="view-chat" type="button">對話</button><button id="view-term" type="button">終端</button>
-      </span>
+      <span class="spacer"></span>
       <button id="zoom-fit" type="button" class="hidden" title="字型大小符合視窗（Ctrl+= / Ctrl+- 調整，Ctrl+0 還原）">符合視窗</button>
+      <span id="view-switch" class="seg hidden" role="group" aria-label="檢視方式">
+        <button id="view-chat" type="button" title="對話" aria-label="對話"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.25 3.75a1 1 0 0 1 1-1h9.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.75a1 1 0 0 1-1-1z"/></svg></button><button id="view-term" type="button" title="終端" aria-label="終端"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M4.5 6.25 6.5 8l-2 1.75M8.25 10h3.25"/></svg></button>
+      </span>
+      <span class="conn" title="連線狀態"><span id="conn-dot" class="dot"></span><span id="conn-text"></span></span>
     </header>
     <div id="termwrap">
       <div id="term" class="term"></div>
@@ -48,28 +48,29 @@
       <button id="pill" type="button" class="hidden"></button>
       <div id="empty">從左側選一個分頁</div>
       <section id="chat" class="hidden" aria-label="Claude 對話">
-        <div id="chat-head">
-          <span id="chat-status" class="chat-status"><span class="dot"></span><span id="chat-status-text"></span></span>
-          <span id="chat-model" class="muted"></span>
-          <span class="spacer"></span>
-          <select id="chat-mode" aria-label="權限模式"></select>
-          <select id="chat-model-select" aria-label="切換模型"></select>
-          <select id="chat-effort" aria-label="思考強度"></select>
-        </div>
         <div id="chat-list"></div>
         <div id="chat-empty" class="hidden"></div>
         <div id="chat-prompt" class="hidden" role="alertdialog" aria-label="Claude 在等你選擇"></div>
-        <div id="attachments" class="hidden" aria-label="附件"></div>
         <div id="composer">
           <div id="slash-menu" class="hidden" role="listbox"></div>
-          <button id="composer-attach" type="button" title="附加檔案（也可以拖曳到這裡或 Ctrl+V 貼上）" aria-label="附加檔案">＋</button>
-          <input id="composer-file" type="file" multiple class="hidden" tabindex="-1" aria-hidden="true">
-          <textarea id="composer-input" rows="3" aria-label="訊息" spellcheck="false"></textarea>
-          <div class="composer-btns">
-            <button id="composer-now" type="button" class="hidden" title="讓 Claude 立刻收下排隊中的訊息">立即送出</button>
-            <button id="composer-stop" type="button" class="hidden" title="送出 Esc 中斷 Claude">停止（Esc）</button>
-            <button id="composer-send" type="button" class="primary">送出</button>
+          <div id="attachments" class="hidden" aria-label="附件"></div>
+          <div class="composer-row">
+            <button id="composer-attach" type="button" class="round ghost" title="附加檔案（也可以拖曳到這裡或 Ctrl+V 貼上）" aria-label="附加檔案"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+            <input id="composer-file" type="file" multiple class="hidden" tabindex="-1" aria-hidden="true">
+            <textarea id="composer-input" rows="1" aria-label="訊息" spellcheck="false"></textarea>
+            <div class="composer-btns">
+              <button id="composer-now" type="button" class="hidden" title="讓 Claude 立刻收下排隊中的訊息">立即送出</button>
+              <button id="composer-stop" type="button" class="round hidden" title="停止（送出 Esc 中斷 Claude）" aria-label="停止"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect class="fill" x="4.5" y="4.5" width="7" height="7" rx="1"/></svg></button>
+              <button id="composer-send" type="button" class="round send" title="送出" aria-label="送出"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M4 7.25 8 3.25l4 4"/></svg></button>
+            </div>
           </div>
+        </div>
+        <div id="chat-head">
+          <span id="chat-status" class="chat-status"><span class="dot"></span><span id="chat-status-text"></span></span>
+          <span class="spacer"></span>
+          <select id="chat-mode" aria-label="權限模式" title="權限模式"></select>
+          <select id="chat-model-select" aria-label="切換模型" title="模型"></select>
+          <select id="chat-effort" aria-label="思考強度" title="思考強度"></select>
         </div>
         <div id="chat-drop" class="drop-overlay hidden">放開以附加檔案</div>
       </section>

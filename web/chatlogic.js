@@ -399,6 +399,48 @@ export function toolLabel(tool) {
   return prefix + detail;
 }
 
+// ---- tool groups (web: one summary line per run of tool / thinking rows) ----
+const TOOL_PHRASE = {
+  bash: ['執行了', '個指令'], repl: ['執行了', '段腳本'], read: ['讀了', '個檔案'], edit: ['修改了', '個檔案'], multiedit: ['修改了', '個檔案'],
+  write: ['寫了', '個檔案'], grep: ['搜尋了', '次'], glob: ['找了', '次檔案'], webfetch: ['讀了', '個網頁'], websearch: ['搜尋了', '次網路'],
+  task: ['派了', '個子代理'], agent: ['派了', '個子代理'], todowrite: ['更新了', '次待辦'],
+};
+/** Consecutive tools / thinking rows become one {type:'group', key, rows}; other rows pass through. */
+export function groupToolRows(rows) {
+  const out = [];
+  for (const r of rows) {
+    if (r.type !== 'tools' && r.type !== 'thinking') { out.push(r); continue; }
+    const last = out[out.length - 1];
+    if (last && last.type === 'group') last.rows.push(r);
+    else out.push({ type: 'group', key: r.key + '#group', rows: [r] });
+  }
+  return out;
+}
+/** "執行了 2 個指令、讀了 3 個檔案" (+ 進行中 / 等你許可 / n 個失敗); thinking only when there is no tool. */
+export function groupSummary(rows) {
+  const counts = new Map();
+  let thinking = false, seconds = 0, failed = 0, running = false, waiting = false;
+  for (const r of rows) {
+    if (r.type === 'thinking') { thinking = true; seconds += r.seconds || 0; continue; }
+    for (const t of r.tools || []) {
+      const name = (t.name || '').toLowerCase();
+      const k = TOOL_PHRASE[name] ? name : (t.name || '').startsWith('mcp__') ? t.name.split('__')[1] : t.name || '工具';
+      const phrase = TOOL_PHRASE[k] || TOOL_PHRASE[name];
+      const id = phrase ? phrase.join('') : 'other:' + k;
+      const c = counts.get(id) || { phrase, k, n: 0 };
+      c.n++;
+      counts.set(id, c);
+      if (t.state === 'failed') failed++;
+      if (t.state === 'running') running = true;
+      if (t.state === 'waiting') waiting = true;
+    }
+  }
+  const parts = [...counts.values()].map((c) => (c.phrase ? c.phrase[0] + ' ' + c.n + ' ' + c.phrase[1] : '用了 ' + c.k + ' ' + c.n + ' 次'));
+  if (!parts.length) parts.push(thinking && seconds ? '思考了 ' + seconds + ' 秒' : '思考過程');
+  const tail = [waiting ? '等你許可' : running ? '進行中' : '', failed ? failed + ' 個失敗' : ''].filter(Boolean);
+  return parts.join('、') + (tail.length ? '（' + tail.join('，') + '）' : '');
+}
+
 // ---- permission cards ----
 export const PROMPT_BODY_LINES = 12;
 /** A permission card whose body is folded must be expanded (read in full) before its options can be chosen. */

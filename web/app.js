@@ -241,7 +241,8 @@ function renderAll() {
       const waiting = s.agent_state === 'needs_input' || s.attention;
       if (waiting || s.agent_state === 'working') {
         const b = el('span', 'badge');
-        b.append(el('span', 'dot ' + (waiting ? 'bad' : 'warn')), document.createTextNode(waiting ? '需要回應' : '執行中'));
+        b.title = waiting ? '需要回應' : '執行中';
+        b.append(el('span', 'dot ' + (waiting ? 'bad' : 'warn')), el('span', 'badge-text', b.title));
         row.append(b);
       }
       const nm = needs.categoryOf(s.surface_uuid);

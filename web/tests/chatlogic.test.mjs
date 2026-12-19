@@ -343,3 +343,24 @@ test('classifyClaudeStartError and startErrorText', () => {
   assert.equal(L.startErrorText('disconnected'), '還沒連上 Mac');
   assert.equal(L.startErrorText(k('boom')), '無法啟動 Claude：boom');
 });
+
+test('tool / thinking runs group into one summary line', () => {
+  const tool = (name, state = 'done') => ({ name, state });
+  const rows = [
+    { type: 'user', key: 'u' },
+    { type: 'thinking', key: 'th', seconds: 3 },
+    { type: 'tools', key: 't1', tools: [tool('Bash'), tool('Read'), tool('Read')] },
+    { type: 'tools', key: 't2', tools: [tool('Read', 'failed'), tool('mcp__claude-in-chrome__click'), tool('mcp__claude-in-chrome__read')] },
+    { type: 'assistant', key: 'a' },
+    { type: 'thinking', key: 'th2', seconds: 4 },
+  ];
+  const g = L.groupToolRows(rows);
+  assert.deepEqual(g.map((r) => r.type), ['user', 'group', 'assistant', 'group']);
+  assert.equal(g[1].key, 'th#group');
+  assert.deepEqual(g[1].rows.map((r) => r.key), ['th', 't1', 't2']);
+  assert.equal(L.groupSummary(g[1].rows), '執行了 1 個指令、讀了 3 個檔案、用了 claude-in-chrome 2 次（1 個失敗）');
+  assert.equal(L.groupSummary(g[3].rows), '思考了 4 秒');
+  assert.equal(L.groupSummary([{ type: 'thinking', seconds: null }]), '思考過程');
+  assert.equal(L.groupSummary([{ type: 'tools', tools: [tool('Edit'), tool('Bash', 'running')] }]), '修改了 1 個檔案、執行了 1 個指令（進行中）');
+  assert.equal(L.groupSummary([{ type: 'tools', tools: [tool('Bash', 'waiting')] }]), '執行了 1 個指令（等你許可）');
+});

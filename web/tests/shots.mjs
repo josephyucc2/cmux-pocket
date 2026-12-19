@@ -72,6 +72,15 @@ try {
     await cdp("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code, windowsVirtualKeyCode: vk, modifiers, text });
     await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, modifiers });
   };
+  // Layout regression: page never scrolls, no horizontal scrollbar, composer + footer fully on screen.
+  const layoutAt = async (w, h, composer) => {
+    await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+    await sleep(400);
+    return js("(() => { const se = document.scrollingElement, b = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }; return {w: innerWidth, h: innerHeight, sh: se.scrollHeight, sw: se.scrollWidth" + (composer ? ", c: b('composer'), f: b('chat-head')" : "") + "}; })()");
+  };
+  const inside = (b, r) => b[0] >= 0 && b[1] >= 0 && b[2] <= r.w && b[3] <= r.h && b[3] > b[1];
+  const layoutOk = (r, composer) => r.sh <= r.h && r.sw <= r.w && (!composer || (inside(r.c, r) && inside(r.f, r)));
+  const resetSize = () => cdp("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
   const clickSurf = (label) => js("(() => { const r = [...document.querySelectorAll('.surf')].find(e => e.textContent.includes(" + JSON.stringify(label) + ")); r.click(); return true; })()");
 
   await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Log.enable");
@@ -173,6 +182,11 @@ try {
   const inputs = await js(sent + ".filter(m=>m.method==='mobile.terminal.input').map(m=>[m.params.text,m.params.input_kind])");
   check("IME sent once, no partial text", inputs.filter(([t]) => t === "你好").length === 1 && !inputs.some(([t]) => /[ㄋㄧˇ]/.test(t) || t === "你"), inputs);
   check("Enter sent as key \\r", inputs.some(([t, k]) => t === "\r" && k === "key"));
+  // layout: a long typed path never gives the page a scrollbar (the grid scrolls inside #term)
+  await cdp("Input.insertText", { text: "ls /Users/someone/Desktop/" + "very-long-folder-name/".repeat(14) + "file.txt" });
+  await until(gridText + ".includes('very-long-folder-name')");
+  for (const [w, h] of [[1366, 768], [1920, 1080]]) { const r = await layoutAt(w, h, false); check("terminal " + w + "x" + h + ": no page scroll / horizontal scrollbar", layoutOk(r, false), r); }
+  await resetSize();
   await key("c", "KeyC", 67, 2); // Ctrl+C
   await key("ArrowUp", "ArrowUp", 38);
   await key("Tab", "Tab", 9, 8); // Shift+Tab
@@ -202,6 +216,7 @@ try {
   check("agent status 閒置", await until("document.getElementById('chat-status-text').textContent==='閒置'", 12000), await js("document.getElementById('chat-status-text').textContent"));
   const md = await js("(() => { const l = document.getElementById('chat-list'); return {h: l.querySelectorAll('.md h1,.md h2,.md h3').length, td: l.querySelectorAll('.md table td').length, li: l.querySelectorAll('.md li').length, code: l.querySelectorAll('.md pre code').length, links: [...l.querySelectorAll('.md a[href^=\"http\"]')].map(a => [a.href, a.target, a.rel]), files: [...l.querySelectorAll('a.file-link')].map(a => a.dataset.path)}; })()");
   check("markdown: headings, list, table, code, https link, file links", md.h > 0 && md.td > 0 && md.li > 0 && md.code > 0 && md.links.some(([h, t, r]) => h.startsWith("https://") && t === "_blank" && r.includes("noopener")) && md.files.length > 0, md);
+  check("tool / thinking runs collapse into one closed summary line each", await js("(() => { const l = document.getElementById('chat-list'); const g = [...l.querySelectorAll('details.tgroup')]; const loose = [...l.querySelectorAll('details.tool, details.thinking')].filter(d => !d.closest('details.tgroup')); const adj = g.some(x => x.nextElementSibling && x.nextElementSibling.matches('details.tgroup')); return g.length > 0 && !loose.length && !adj && g.every(x => !x.open) && g.some(x => /執行了|讀了|修改了/.test(x.querySelector('summary').textContent)); })()"), await js("[...document.querySelectorAll('#chat-list details.tgroup > summary')].slice(-6).map(s => s.textContent)"));
   check("thinking collapsed by default", await js("(() => { const d = [...document.querySelectorAll('#chat-list details.thinking')]; return d.length > 0 && d.every(x => !x.open); })()"));
   const hostile = await js("(() => { const l = document.getElementById('chat-list'); const all = [...l.querySelectorAll('*')]; return {script: l.querySelectorAll('script, iframe, object').length, onattr: all.some(e => [...e.attributes].some(a => /^on/i.test(a.name))), badHref: [...l.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).filter(h => h !== '#' && !/^https?:/i.test(h)), foreignImg: [...l.querySelectorAll('img')].filter(i => i.getAttribute('src') && !i.src.startsWith('blob:')).length, text: l.textContent.includes('<script>alert(1)</script>') && l.textContent.includes('<img src=x onerror=alert(1)>') && l.textContent.includes('點我')}; })()");
   check("hostile markdown rendered as text", hostile.script === 0 && !hostile.onattr && hostile.badHref.length === 0 && hostile.foreignImg === 0 && hostile.text, hostile);
@@ -216,7 +231,7 @@ try {
   check("history paging shows older rows", hasMore && (await js(rowsN)) > before, { before, after: await js(rowsN) });
   await js("{ const l = document.getElementById('chat-list'); l.scrollTop = l.scrollHeight; } true");
   // tool card expands
-  await js("(() => { const d = [...document.querySelectorAll('#chat-list details.tool')].reverse().find(x => /執行指令|修改檔案/.test(x.textContent)); d.querySelector('summary').click(); d.scrollIntoView({block: 'center'}); return true; })()");
+  await js("(() => { const d = [...document.querySelectorAll('#chat-list details.tool')].reverse().find(x => /執行指令|修改檔案/.test(x.textContent)); const g = d.closest('details.tgroup'); g.querySelector(':scope > summary').click(); d.querySelector('summary').click(); d.scrollIntoView({block: 'center'}); return g.open; })()");
   check("tool card expands", await until("[...document.querySelectorAll('#chat-list details.tool[open] .tool-body pre')].some(p => p.textContent.length > 0)"));
   await sleep(200);
   await shot("11-chat-tool-expanded");
@@ -390,6 +405,8 @@ try {
   check("file chip opens the preview", chip !== null && await until(pvOpen), chip);
   await closeEsc();
   await shot("10b-chat-view");
+  for (const [w, h] of [[1366, 768], [1920, 1080]]) { const r = await layoutAt(w, h, true); check("chat " + w + "x" + h + ": composer + footer on screen, page never scrolls, no horizontal scrollbar", layoutOk(r, true), r); }
+  await resetSize();
 
   // composer: IME composition must not send, Shift+Enter newline, Enter sends text then \r
   await js("document.getElementById('composer-input').focus(); true");
