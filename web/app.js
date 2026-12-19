@@ -27,6 +27,7 @@ const state = { status: 'idle', selected: null, workspaces: [], view: 'terminal'
 window.__pocket = {
   get view() { return view; }, get state() { return state; }, get chat() { return chat; },
   get needs() { return needs; }, get settings() { return settings; }, get preview() { return preview; },
+  selectSurface: (id) => selectSurface(id),
 };
 // Compression Streams 'deflate' is zlib, what the gateway sends (session.rs encode).
 const canInflate = (() => { try { new DecompressionStream('deflate'); return true; } catch { return false; } })();
@@ -389,10 +390,10 @@ $('view-chat').onclick = () => setView('chat');
 $('view-term').onclick = () => setView('terminal');
 
 async function selectSurface(id, forceView) {
-  if (forceView) {
-    await refreshWorkspaces().catch(() => {});
-    forcedViews.set(id, forceView);
-  }
+  // A just-created tab may not be in state.workspaces yet: renderAll would not find it and #empty would stay.
+  if (forceView || !findSurface(id)) await refreshWorkspaces().catch(() => {});
+  if (!findSurface(id)) return; // vanished (closed on the Mac): keep the current view instead of a stale selection
+  if (forceView) forcedViews.set(id, forceView);
   state.selected = id;
   state.view = viewOf(id);
   localStorage.setItem(LAST_KEY, id);

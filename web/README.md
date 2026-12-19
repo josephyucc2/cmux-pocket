@@ -13,7 +13,7 @@ UI is zh-TW only, desktop only. It speaks the same WebSocket protocol as the And
 
 | file | role |
 |---|---|
-| app.js | screens (login/main), WebSocket + RPC, sidebar, surface select/replay, wheel/paste, reconnect, `window.__pocket` (test hook: `view`, `state`) |
+| app.js | screens (login/main), WebSocket + RPC, sidebar, surface select/replay, wheel/paste, reconnect, `window.__pocket` (test hook: `view`, `state`, `selectSurface`) |
 | term.js | `GridEngine` (port of RenderGridStateEngine.applyFrameInternal), `TerminalView` (canvas), `cellWidth` |
 | input.js | `encodeKey` (port of TerminalKeyEncoder.kt), `attachInput` (keydown/input/composition/paste on a hidden textarea) |
 | chat.js | `createChat`: Claude chat view (port of android chat/ChatController.kt): per-surface state, chat.history + chat.update, rows, tool cards, permission card, composer, slash menu, mode/model selects, file download, new-session dialog |
@@ -120,6 +120,10 @@ Chat attachments (picker, drag-drop, clipboard paste; chips with thumbnails / pr
 
 ## Restyle delivered
 Claude-desktop-like look (see "Look"), tool/thinking runs grouped into one summary line, composer moved to a floating box with the selectors in a footer; shots.mjs: group check + layout regression checks (chat at 1366x768 and 1920x1080: composer and footer fully on screen, page never scrolls, no horizontal scrollbar; terminal with a long typed line at both sizes).
+
+## iPad / touch check
+`web/tests/ipad.mjs` taps (touch, not click) the sidebar in Playwright WebKit and Chromium (iPad Pro 11, portrait + landscape): a Claude tab, a terminal tab, 「新增 Claude 對話」 → 開始, a workspace 「＋」; after each it asserts #empty hidden, title set, chat / terminal visible. Playwright is not a repo dependency: `PW_CORE=<playwright-core dir> node web/tests/ipad.mjs` (e.g. the pip package's `playwright/driver/package`, or `npm i --prefix /tmp/pw playwright-core`). It starts its own mock on a free port (`WEB_MOCK_PORT`), writes `web/shots/ipad-webkit-*.png`. Caveat: Playwright's WebKit is desktop WebKit, so iOS's own "hover swallows the tap" heuristic cannot be reproduced there; the CSS rule below is the standard fix, verified on a real iPad only by the user.
+- **Touch CSS**: every `:hover` rule sits in `@media (hover: hover) and (pointer: fine)`. On touch the row actions (✎ ✕ on tabs, ＋ ✎ ✕ on workspaces) are shown without hover: always on workspace headers, on the selected tab only. `selectSurface` refreshes the workspace list when the id is not known yet and ignores an id that is still unknown.
 
 ## Known gaps
 - Preview: no PDF viewer (name/size + 下載); video/audio only formats Chrome/Edge decode (mov / m4v / m4a may fail -> message + 下載); no syntax highlighting; no find-in-file; a text file shows only its first 1 MB (下載 gets the rest); a file > 100 MB cannot be previewed or downloaded (gateway cap). Relative paths resolve against the session's cwd / launch dir only (same as Android), so a markdown link relative to the previewed file's own folder may not resolve.
