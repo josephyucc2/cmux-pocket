@@ -24,6 +24,7 @@
     <div id="sidebar"></div>
     <div id="side-foot">
       <button id="new-ws-btn" type="button">＋ 新增工作區</button>
+      <button id="macclip-btn" type="button" title="把文字或圖片放進 Mac 的剪貼簿">傳到 Mac 剪貼簿</button>
       <div class="foot-row">
         <button id="needs-btn" type="button">待我處理<span id="needs-badge" class="nbadge hidden"></span></button>
         <button id="usage-btn" type="button">用量</button>
@@ -58,8 +59,11 @@
         <div id="chat-list"></div>
         <div id="chat-empty" class="hidden"></div>
         <div id="chat-prompt" class="hidden" role="alertdialog" aria-label="Claude 在等你選擇"></div>
+        <div id="attachments" class="hidden" aria-label="附件"></div>
         <div id="composer">
           <div id="slash-menu" class="hidden" role="listbox"></div>
+          <button id="composer-attach" type="button" title="附加檔案（也可以拖曳到這裡或 Ctrl+V 貼上）" aria-label="附加檔案">＋</button>
+          <input id="composer-file" type="file" multiple class="hidden" tabindex="-1" aria-hidden="true">
           <textarea id="composer-input" rows="3" aria-label="訊息" spellcheck="false"></textarea>
           <div class="composer-btns">
             <button id="composer-now" type="button" class="hidden" title="讓 Claude 立刻收下排隊中的訊息">立即送出</button>
@@ -67,7 +71,10 @@
             <button id="composer-send" type="button" class="primary">送出</button>
           </div>
         </div>
+        <div id="chat-drop" class="drop-overlay hidden">放開以附加檔案</div>
       </section>
+      <div id="term-drop" class="drop-overlay hidden">放開以上傳，並把路徑輸入終端</div>
+      <div id="term-upload" class="hidden" role="status"></div>
       <section id="usage" class="panel hidden" aria-label="用量">
         <div class="panel-head"><h2>用量</h2><span class="spacer"></span>
           <button id="usage-refresh" type="button">↻ 重新整理</button><button id="usage-close" type="button" aria-label="關閉">✕</button></div>
@@ -146,6 +153,18 @@
       <span class="spacer"></span>
       <button id="set-close" type="submit" class="primary">完成</button>
     </div>
+  </form>
+</dialog>
+<dialog id="macclip" aria-labelledby="mc-title">
+  <form id="mc-form" method="dialog">
+    <h2 id="mc-title">傳到 Mac 剪貼簿</h2>
+    <label class="label" for="mc-text">文字</label>
+    <textarea id="mc-text" rows="5" placeholder="貼上要傳到 Mac 的文字" spellcheck="false"></textarea>
+    <div class="dlg-btns"><span class="spacer"></span><button id="mc-send-text" type="button" class="primary">複製文字到 Mac</button></div>
+    <div class="label">圖片</div>
+    <div id="mc-drop" class="mc-drop" tabindex="0" aria-label="圖片貼上或拖曳區">在這裡按 Ctrl+V 貼上圖片，或把 PNG / JPG 拖進來</div>
+    <p id="mc-status" class="muted small" role="status"></p>
+    <div class="dlg-btns"><span class="spacer"></span><button id="mc-close" type="submit">關閉</button></div>
   </form>
 </dialog>
 <script type="module" src="/web/app.js"></script>

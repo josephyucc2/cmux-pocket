@@ -1,4 +1,5 @@
 // Keyboard/IME input for the hidden textarea. Port of TerminalKeyEncoder.kt. No DOM at import time.
+import { pasteFiles } from "./files.js";
 const ESC = "\x1b";
 
 const BASE = {
@@ -64,13 +65,24 @@ export function encodeKey(ev) {
   return out(alt ? ESC + text : text);
 }
 
-export function attachInput(textarea, { send, onPaste }) {
+export const PASTE_WAIT = 150; // ms to wait for the paste event after a plain Ctrl+V
+export const LATE_PASTE = 1000; // a paste event this soon after we gave up and sent ^V is that same Ctrl+V: drop it
+
+export function attachInput(textarea, { send, onPaste, onFiles }) {
   let composing = false;
+  let ctrlV = null; // timer: a plain Ctrl+V is waiting for its paste event
+  let sentCtrlV = 0; // when the timer last sent ^V
   let committed = null; // text just sent by compositionend; swallow an echo input event
   const clear = () => { textarea.value = ""; };
 
   const onKeydown = (ev) => {
     if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && /^[vV]$/.test(ev.key)) {
+      // No preventDefault: the browser fires paste so we can see files; no paste -> still send ^V (Claude Code reads the Mac clipboard)
+      clearTimeout(ctrlV);
+      ctrlV = setTimeout(() => { ctrlV = null; sentCtrlV = Date.now(); send("\x16", "key"); }, PASTE_WAIT);
+      return;
+    }
     const k = encodeKey(ev);
     if (k) {
       ev.preventDefault();
@@ -96,6 +108,13 @@ export function attachInput(textarea, { send, onPaste }) {
   };
   const onPasteEv = (ev) => {
     ev.preventDefault();
+    const plain = ctrlV !== null;
+    clearTimeout(ctrlV);
+    ctrlV = null;
+    if (!plain && Date.now() - sentCtrlV < LATE_PASTE) { sentCtrlV = 0; return; } // ^V already went; never send both
+    const files = pasteFiles(ev.clipboardData);
+    if (files.length) { onFiles?.(files); return; }
+    if (plain) { send("\x16", "key"); return; }
     const text = (ev.clipboardData?.getData("text/plain") ?? "").replace(/\r\n/g, "\n");
     if (!text) return;
     send(text, "text");
@@ -104,5 +123,5 @@ export function attachInput(textarea, { send, onPaste }) {
 
   const handlers = { keydown: onKeydown, input: onInput, compositionstart: onCompStart, compositionend: onCompEnd, paste: onPasteEv };
   for (const [n, h] of Object.entries(handlers)) textarea.addEventListener(n, h);
-  return () => { for (const [n, h] of Object.entries(handlers)) textarea.removeEventListener(n, h); };
+  return () => { clearTimeout(ctrlV); for (const [n, h] of Object.entries(handlers)) textarea.removeEventListener(n, h); };
 }

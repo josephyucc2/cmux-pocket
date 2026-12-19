@@ -71,6 +71,16 @@ export const composeMessage = (text, paths) =>
 export const canSendNow = (status, awaitingChoice, queued) =>
   status === 'working' && !awaitingChoice && queued.some(Boolean);
 
+// ---- attachments (chips: {status: 'uploading'|'done'|'error', done, size, path}) ----
+export const attachmentPaths = (atts) => atts.filter((a) => a.status === 'done').map((a) => a.path);
+export const anyUploading = (atts) => atts.some((a) => a.status === 'uploading');
+/** Text or a finished attachment, and nothing still uploading. */
+export const canSend = (draft, atts, { awaiting = false, sending = false } = {}) =>
+  !awaiting && !sending && !anyUploading(atts) && (!!draft.trim() || atts.some((a) => a.status === 'done'));
+export const uploadPercent = (a) => (a.size > 0 ? Math.min(100, Math.floor((a.done / a.size) * 100)) : 0);
+/** Chips left after a send: the sent ones go, anything attached meanwhile stays. */
+export const withoutSent = (atts, sentIds) => atts.filter((a) => !sentIds.includes(a.id));
+
 /** attachments: a count or an array. */
 export function composerButtons(working, text, attachments) {
   const n = Array.isArray(attachments) ? attachments.length : attachments;

@@ -287,6 +287,13 @@ async fn file_read_and_chunked_upload() {
     )
     .await;
     assert_eq!(junk["error"]["code"], -32602);
+
+    // The phone's exact 1 MiB chunk passes; one byte more is refused before decoding.
+    let b64 = |n: usize| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![7u8; n]);
+    let full = rpc(&mut ws, "file.upload", json!({"surface_id": SURFACE, "name": "big.bin", "data_base64": b64(1 << 20)})).await;
+    assert_eq!(full["result"]["size"], 1 << 20, "{full}");
+    let over = rpc(&mut ws, "file.upload", json!({"surface_id": SURFACE, "name": "big.bin", "data_base64": b64((1 << 20) + 1)})).await;
+    assert_eq!(over["error"]["message"], "upload too large");
 }
 
 fn mode_screen(hint: &str) -> String {

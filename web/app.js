@@ -1,5 +1,7 @@
 import { TerminalView } from './term.js';
 import { attachInput } from './input.js';
+import { createMacClipboard } from './macclip.js';
+import { uploadFile, UPLOAD_LIMIT, transferFiles, shellQuote, uploadError } from './files.js';
 import { createChat } from './chat.js';
 import { createPreview } from './preview.js';
 import { defaultChatMode } from './chatlogic.js';
@@ -434,6 +436,54 @@ attachInput($('kbd'), {
     updatePill();
     rpc('mobile.terminal.input', { surface_id: state.selected, text, input_kind: kind, client_id: clientId }).catch(() => {});
   },
+  onFiles: (files) => uploadToTerminal(files),
+});
+
+// ---------- upload files into the terminal (paste / drop): type the paths, no Enter ----------
+let termBusy = false;
+async function uploadToTerminal(files) {
+  const sid = state.selected;
+  if (!authed || !sid || state.view === 'chat') return;
+  if (termBusy) return toast('還在上傳，請稍候');
+  termBusy = true;
+  const bar = $('term-upload'), paths = [];
+  try {
+    for (const [i, f] of files.entries()) {
+      const tag = '（' + (i + 1) + '/' + files.length + '）';
+      bar.textContent = '上傳中 ' + f.name + ' 0%' + tag;
+      bar.classList.remove('hidden');
+      try {
+        if (f.size > UPLOAD_LIMIT) throw new Error('超過 200 MB');
+        paths.push(await uploadFile(rpc, sid, f, { progress: (d, n) => { bar.textContent = '上傳中 ' + f.name + ' ' + Math.round(n ? (d / n) * 100 : 100) + '%' + tag; } }));
+      } catch (e) { toast('上傳失敗：' + f.name + '（' + uploadError(e) + '）'); }
+    }
+    if (paths.length) rpc('mobile.terminal.input', { surface_id: sid, text: paths.map(shellQuote).join(' ') + ' ', input_kind: 'text', client_id: clientId }).catch(() => {});
+  } finally {
+    termBusy = false;
+    bar.classList.add('hidden');
+    if (state.selected && !document.querySelector('dialog[open]')) $('kbd').focus();
+  }
+}
+// Drop on the terminal (the chat view handles its own drops; #chat sits inside #termwrap).
+{
+  const tw = $('termwrap'), ov = $('term-drop');
+  const ok = (ev) => authed && state.selected && state.view !== 'chat' && !ev.target.closest('#chat') && [...(ev.dataTransfer?.types || [])].includes('Files');
+  let depth = 0;
+  tw.addEventListener('dragenter', (ev) => { if (ok(ev)) { depth++; ov.classList.remove('hidden'); } });
+  tw.addEventListener('dragover', (ev) => { if (ok(ev)) ev.preventDefault(); });
+  tw.addEventListener('dragleave', (ev) => { if (ok(ev) && --depth <= 0) { depth = 0; ov.classList.add('hidden'); } });
+  tw.addEventListener('drop', (ev) => {
+    depth = 0; ov.classList.add('hidden');
+    if (!ok(ev)) return;
+    ev.preventDefault();
+    const files = transferFiles(ev.dataTransfer);
+    if (files.length) uploadToTerminal(files);
+  });
+}
+createMacClipboard({
+  rpc, toast,
+  // file.upload needs a surface id but not a Claude session: fall back to any surface
+  getSid: () => state.selected || ((state.workspaces.flatMap((w) => w.surfaces || [])[0] || {}).id || null),
 });
 $('term').addEventListener('mousedown', () => setTimeout(() => { if (!preview.isOpen()) $('kbd').focus(); }, 0));
 // Ctrl+click on a path in the grid opens the preview; file.read needs a Claude session on the tab.

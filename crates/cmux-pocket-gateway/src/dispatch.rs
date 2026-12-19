@@ -14,6 +14,7 @@ use crate::surface_locks::SurfaceLockManager;
 use crate::viewport::ViewportLeaseManager;
 
 pub mod chat;
+pub mod clipboard;
 pub mod client;
 pub mod events;
 pub mod host;
@@ -42,6 +43,7 @@ pub struct DispatchContext<'a> {
     pub viewport_leases: &'a ViewportLeaseManager,
     pub identity: &'a SurfaceIdentityMap,
     pub uploads_root: &'a Path,
+    pub clipboard: &'a clipboard::ClipboardCommands,
     pub updates_dir: &'a Path,
     pub usage: &'a Arc<usage::UsageState>,
     pub needs_me_state: &'a Path,
@@ -108,6 +110,8 @@ pub async fn dispatch_rpc<'a>(
         | "chat.mode.get" | "chat.mode.set" | "chat.model.set" | "chat.mcp.list"
         | "chat.mcp.reconnect" | "chat.commands" | "file.read" | "chat.image"
         | "file.upload" => chat::dispatch(&ctx, &id_val, method, &params).await,
+
+        "host.clipboard.set" => clipboard::dispatch(&ctx, &id_val, &params).await,
 
         "mobile.client.visibility" | "diagnostics.stats" => {
             client::dispatch(&ctx, &id_val, method, &params).await

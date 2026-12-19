@@ -1,7 +1,7 @@
 // Dev-only end-to-end check: mock gateway + headless Chrome over CDP. Writes web/shots/*.png.
 // Run: cargo build -p cmux-pocket-gateway --example web_mock && node web/tests/shots.mjs
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,20 @@ async function waitHttp(url, ms = 15000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { try { const r = await fetch(url); if (r.ok) return; } catch {} await sleep(200); }
   throw new Error("timeout waiting " + url);
+}
+// The mock's fake pbcopy / osascript append base64 JSON lines here (see examples/web_mock.rs).
+function readClipLog() {
+  try {
+    const f = join(tmpdir(), "cmux-web-mock-" + mock.pid, "clipboard-calls.jsonl");
+    const calls = readFileSync(f, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const dec = (s) => Buffer.from(s, "base64").toString();
+    const text = calls.find((c) => c.cmd === "pbcopy");
+    const img = calls.find((c) => c.cmd === "osascript");
+    const argv = img ? img.argv_b64.map(dec) : [];
+    const last = argv.at(-1) || "";
+    const ok = !!text && dec(text.stdin_b64) === "你好 Mac\n第二行" && /\/uploads\/\S+\.png$/.test(last) && !argv.slice(0, -1).some((a) => a.includes(last));
+    return { ok, n: calls.length, text: text && dec(text.stdin_b64), argv };
+  } catch (e) { return { ok: false, error: String(e) }; }
 }
 const killAll = () => { for (const p of procs) try { p.kill("SIGKILL"); } catch {} };
 const hardStop = setTimeout(() => { console.error("overall timeout"); killAll(); process.exit(2); }, 480000);
@@ -602,6 +616,86 @@ try {
   check("settings saved (font, Claude default view)", await js("(() => { const s = JSON.parse(localStorage.getItem('cmuxPocket.settings')); return s.claudeView==='terminal' && s.zoom.size===16 && __pocket.view.fontSize===16; })()"));
   await js("{ const s = document.getElementById('set-claude-view'); s.value = 'chat'; s.dispatchEvent(new Event('change')); const f = document.getElementById('set-font'); f.value = 'auto'; f.dispatchEvent(new Event('change')); document.getElementById('set-close').click(); } true");
   await clickSurf("logcat");
+
+
+  // ---------- phase 5: attachments, paste, drop, terminal paste, Mac clipboard ----------
+  await clickSurf("Claude 關卡編輯器");
+  await until("__pocket.state.selected===" + JSON.stringify(claudeId));
+  if (await js("document.getElementById('chat').classList.contains('hidden')")) await js("document.getElementById('view-chat').click(); true");
+  await until("!document.getElementById('chat').classList.contains('hidden') && __pocket.chat.current===" + JSON.stringify(claudeId));
+  // a real PNG made in the page (canvas), offered under Chrome's clipboard name "image.png"
+  await js("(async () => { const c = document.createElement('canvas'); c.width = 64; c.height = 48; const g = c.getContext('2d'); g.fillStyle = '#e33'; g.fillRect(0, 0, 64, 48); g.fillStyle = '#3e3'; g.fillRect(16, 12, 32, 24); window.__png = await new Promise((r) => c.toBlob(r, 'image/png')); return true; })()");
+  const chips = "[...document.querySelectorAll('#attachments .att')]";
+  const chipBy = (re) => chips + ".find(c => " + re + ".test(c.querySelector('.att-name').textContent))";
+  const uploads = (name) => sent + ".filter(m => m.method==='file.upload' && m.params.name===" + JSON.stringify(name) + ")";
+  // picker (multiple, any type)
+  await js("(() => { const inp = document.getElementById('composer-file'); const dt = new DataTransfer(); dt.items.add(new File(['給 Claude 的說明\\n'], '說明 文件.txt', {type: 'text/plain'})); inp.files = dt.files; inp.dispatchEvent(new Event('change', {bubbles: true})); return true; })()");
+  check("picker: chip uploads and is done", await until("(() => { const c = " + chipBy("/說明 文件\\.txt/") + "; return c && c.dataset.status==='done' && c.querySelector('.att-icon') && /B/.test(c.querySelector('.att-sub').textContent); })()", 10000) && await js(uploads("說明 文件.txt") + ".length===1"), await js(chips + ".map(c => [c.dataset.status, c.textContent])"));
+  await shot("40-attach-picker");
+  // drag and drop onto the chat view
+  await js("(() => { const dt = new DataTransfer(); dt.items.add(new File([window.__png], 'boss-art.png', {type: 'image/png'})); window.__dt = dt; document.getElementById('chat-list').dispatchEvent(new DragEvent('dragenter', {bubbles: true, cancelable: true, dataTransfer: dt})); document.getElementById('chat-list').dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt})); return true; })()");
+  check("drag over chat shows the drop overlay", await until("!document.getElementById('chat-drop').classList.contains('hidden')"));
+  await shot("41-drop-overlay");
+  await js("(() => { document.getElementById('chat-list').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: window.__dt})); return true; })()");
+  check("drop attaches an image chip with a blob thumbnail", await until("(() => { const c = " + chipBy("/boss-art\\.png/") + "; return c && c.dataset.status==='done' && c.querySelector('img.att-thumb').src.startsWith('blob:'); })()", 10000) && await js("document.getElementById('chat-drop').classList.contains('hidden')"));
+  // clipboard screenshot pasted into the composer
+  await js("(() => { const ta = document.getElementById('composer-input'); ta.focus(); const dt = new DataTransfer(); dt.items.add(new File([window.__png], 'image.png', {type: 'image/png'})); ta.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dt})); return true; })()");
+  check("pasted screenshot -> 貼上-YYYYMMDD-HHMMSS.png chip", await until("(() => { const c = " + chipBy("/^貼上-\\d{8}-\\d{6}\\.png$/") + "; return c && c.dataset.status==='done' && c.querySelector('img.att-thumb'); })()", 10000) && await js(sent + ".some(m => m.method==='file.upload' && /^貼上-\\d{8}-\\d{6}\\.png$/.test(m.params.name))"), await js(chips + ".map(c => c.textContent)"));
+  await js("(() => { const ta = document.getElementById('composer-input'); const dt = new DataTransfer(); dt.setData('text/plain', 'x'); return ta.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dt})); })()").then((notPrevented) => check("plain text paste in the composer is left to the browser", notPrevented === true));
+  await shot("42-attach-chips");
+  // a big video: progress chip, send disabled while it runs
+  await js("(() => { const inp = document.getElementById('composer-file'); const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(40 << 20)], 'demo.mp4', {type: 'video/mp4'})); inp.files = dt.files; inp.dispatchEvent(new Event('change', {bubbles: true})); document.getElementById('composer-input').value = '請看附件'; document.getElementById('composer-input').dispatchEvent(new Event('input', {bubbles: true})); return true; })()");
+  check("video upload shows progress and blocks send", await until("(() => { const c = " + chipBy("/demo\\.mp4/") + "; const p = c && c.querySelector('progress'); return c && c.dataset.status==='uploading' && c.querySelector('.att-icon') && p && p.value > 0 && document.getElementById('composer-send').disabled; })()", 10000), await js(chips + ".map(c => [c.dataset.status, c.textContent])"));
+  await shot("43-video-progress");
+  check("video upload finishes in 1 MB chunks", await until(chipBy("/demo\\.mp4/") + "?.dataset.status==='done'", 60000) && await js(uploads("demo.mp4") + ".length===40 && " + uploads("demo.mp4") + ".slice(1).every(m => typeof m.params.path==='string')"));
+  // over the limit: refused with 超過 200 MB, removable
+  await js("(() => { const inp = document.getElementById('composer-file'); const dt = new DataTransfer(); dt.items.add(new File([new Blob(Array(201).fill(new Uint8Array(1 << 20)))], '太大的影片.mov', {type: 'video/quicktime'})); inp.files = dt.files; inp.dispatchEvent(new Event('change', {bubbles: true})); return true; })()");
+  check("too large -> 超過 200 MB, nothing uploaded", await until("(() => { const c = " + chipBy("/太大的影片/") + "; return c && c.dataset.status==='error' && c.classList.contains('error') && c.textContent.includes('超過 200 MB'); })()") && await js(uploads("太大的影片.mov") + ".length===0"));
+  await shot("44-too-large");
+  await js("(() => { " + chipBy("/太大的影片/") + ".querySelector('.att-x').click(); return true; })()");
+  check("✕ removes the chip", await until("!" + chipBy("/太大的影片/")));
+  // send: text + one absolute path per line; the bubble shows image thumbnails
+  const sendAt = await js(sent + ".length");
+  await js("document.getElementById('composer-send').click(); true");
+  check("send types text + uploaded paths", await until(sent + ".slice(" + sendAt + ").some(m => m.method==='mobile.terminal.input' && m.params.input_kind==='text' && /^請看附件\\n(\\/\\S*\\/uploads\\/\\S+\\n?){4}$/.test(m.params.text))", 10000), await js(sent + ".slice(" + sendAt + ").filter(m => m.method==='mobile.terminal.input').map(m => m.params.text)"));
+  check("chips cleared after send", await until("document.querySelectorAll('#attachments .att').length===0 && document.getElementById('attachments').classList.contains('hidden')"));
+  const bubble = "[...document.querySelectorAll('#chat-list .row.user')].reverse().find(e => e.textContent.includes('請看附件'))";
+  check("echoed user bubble shows both images as thumbnails, paths round-trip", await until("(() => { const b = " + bubble + "; if (!b || b.classList.contains('pending')) return false; const imgs = [...b.querySelectorAll('.thumb img')]; return imgs.length===2 && imgs.every(i => i.complete && i.naturalWidth===64) && !/\\.png/.test(b.querySelector('.bubble') ? b.querySelector('.bubble').textContent.replace(/[^\\n]*\\.(txt|mp4)/g, '') : '') && b.textContent.includes('demo.mp4'); })()", 20000), await js("(() => { const b = " + bubble + "; return b && [b.className, b.textContent.slice(0, 300), b.querySelectorAll('.thumb img').length]; })()"));
+  await js("(() => { const b = " + bubble + "; b.scrollIntoView({block: 'center'}); return true; })()");
+  await sleep(300);
+  await shot("45-sent-bubble");
+  // terminal: pasted / dropped files are uploaded and their path typed (no Enter)
+  await clickSurf("android-app");
+  await until("__pocket.state.view==='terminal' && document.getElementById('chat').classList.contains('hidden')");
+  const termSid = await js("__pocket.state.selected");
+  const typed = (since) => sent + ".slice(" + since + ").filter(m => m.method==='mobile.terminal.input' && m.params.surface_id===" + JSON.stringify(termSid) + ")";
+  let t0 = await js(sent + ".length");
+  await js("(() => { const k = document.getElementById('kbd'); k.focus(); const dt = new DataTransfer(); dt.items.add(new File([window.__png], 'image.png', {type: 'image/png'})); k.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dt})); return true; })()");
+  check("terminal paste of an image types its upload path + space", await until(typed(t0) + ".some(m => m.params.input_kind==='text' && /^\\/\\S*\\/uploads\\/\\S*貼上-\\d{8}-\\d{6}\\.png $/.test(m.params.text))", 10000) && await js(typed(t0) + ".every(m => !m.params.text.includes('\\r'))"), await js(typed(t0) + ".map(m => m.params)"));
+  t0 = await js(sent + ".length");
+  await key("v", "KeyV", 86, 2);
+  await sleep(600);
+  check("Ctrl+V without a file still sends ^V once", await js(typed(t0) + ".filter(m => m.params.text==='\\x16' && m.params.input_kind==='key').length===1 && " + typed(t0) + ".length===1"), await js(typed(t0) + ".map(m => m.params)"));
+  t0 = await js(sent + ".length");
+  await js("(() => { const dt = new DataTransfer(); dt.items.add(new File(['a'], 'notes.txt', {type: 'text/plain'})); dt.items.add(new File(['b'], 'crash log.txt', {type: 'text/plain'})); window.__dt = dt; const t = document.getElementById('term'); t.dispatchEvent(new DragEvent('dragenter', {bubbles: true, cancelable: true, dataTransfer: dt})); t.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt})); return true; })()");
+  check("drag over the terminal shows its overlay", await until("!document.getElementById('term-drop').classList.contains('hidden')"));
+  await shot("46-term-drop");
+  await js("(() => { document.getElementById('term').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: window.__dt})); return true; })()");
+  check("terminal drop types both paths, space separated", await until(typed(t0) + ".some(m => /^\\S*\\/uploads\\/\\S*notes\\.txt \\S*\\/uploads\\/\\S*crash_log\\.txt $/.test(m.params.text))", 10000) && await js("document.getElementById('term-drop').classList.contains('hidden')"), await js(typed(t0) + ".map(m => m.params.text)"));
+  await shot("47-term-typed");
+  // Mac clipboard dialog: text, then an image
+  await js("document.getElementById('macclip-btn').click(); true");
+  check("Mac clipboard dialog opens", await until("document.getElementById('macclip').open"));
+  await js("(() => { document.getElementById('mc-text').value = '你好 Mac\\n第二行'; document.getElementById('mc-send-text').click(); return true; })()");
+  check("text -> host.clipboard.set {text}", await until("document.getElementById('mc-status').textContent.includes('已複製到 Mac 剪貼簿')", 10000) && await js(sent + ".some(m => m.method==='host.clipboard.set' && m.params.text==='你好 Mac\\n第二行' && !('path' in m.params))"));
+  await shot("48-macclip-text");
+  await js("(() => { const z = document.getElementById('mc-drop'); z.focus(); const dt = new DataTransfer(); dt.items.add(new File([window.__png], 'image.png', {type: 'image/png'})); z.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dt})); return true; })()");
+  check("image -> upload + host.clipboard.set {path}", await until("document.getElementById('mc-status').textContent.includes('已複製到 Mac 剪貼簿') && " + sent + ".some(m => m.method==='host.clipboard.set' && /\\/uploads\\/\\S+\\.png$/.test(m.params.path || ''))", 10000) && await js("!!document.querySelector('#mc-drop img')"));
+  await shot("49-macclip-image");
+  const clipCalls = readClipLog();
+  check("fake pbcopy / osascript got the text on stdin and the path as an argument", clipCalls.ok, clipCalls);
+  await js("document.getElementById('mc-close').click(); true");
+  check("dialog closes", await until("!document.getElementById('macclip').open"));
 
   check("never reports viewport", !(await js(sent + ".some(m=>/viewport/.test(m.method))")));
   mock.kill("SIGKILL");

@@ -1,9 +1,10 @@
 // Claude chat view: history + chat.update, Markdown rows, permission menus, composer, mode/model, new-session dialog.
 // Port of android chat/ChatController.kt (state per surface; only the shown surface is live).
 import { renderMarkdown, linkifyText } from './markdown.js';
-import { readChunks } from './files.js';
+import { readChunks, uploadFile, uploadError, transferFiles, pasteFiles, fileKind, UPLOAD_LIMIT } from './files.js';
+import { formatSize } from './preview.js';
 import {
-  agentStatus, statusLabel, mergeChatItems, buildChatRows, dropMatched, composeMessage, canSendNow, composerButtons,
+  agentStatus, statusLabel, mergeChatItems, buildChatRows, dropMatched, composeMessage, canSendNow, attachmentPaths, anyUploading, canSend, uploadPercent, withoutSent, composerButtons,
   downloadablePath, scanPaths, isImagePath, CHAT_IMAGE_PREFIX, realFilePath, toolLabel, modelLabel, MODEL_OPTIONS, EFFORTS,
   currentModelOption, modelOptionLabel, SLASH_COMMANDS, slashMatches, promptAnswerable, promptFoldKey,
   CLAUDE_ACCOUNTS, normalizeClaudeAccount, pushRecentFolder, claudeCwdCandidates, classifyClaudeStartError, startErrorText,
@@ -34,6 +35,7 @@ const hasCjk = (s) => /[一-鿿]/.test(s || '');
 
 export function createChat({ rpc, clientId, findSurface, toast, selectSurface, getWorkspaces, getSelected, preview }) {
   const surfaces = new Map();
+  let attSeq = 0, dragDepth = 0;
   let cur = null, gen = 0, promptTimer = 0, lastStatus = 'unknown';
   const chatOf = (sid) => {
     if (!surfaces.has(sid)) surfaces.set(sid, {
@@ -41,7 +43,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
       model: null, effort: null, defaultModel: null, mode: null, unsupported: new Set(), commands: null,
       awaiting: false, prompt: null, promptKey: null, promptChanged: false, answering: false, answeredAt: 0,
       expanded: new Set(), promptOpen: new Set(), showRows: PAGE_ROWS, sending: false, sendingNow: false,
-      stopping: false, modelBusy: false, busy: Promise.resolve(), live: 0,
+      stopping: false, modelBusy: false, busy: Promise.resolve(), live: 0, attachments: [], upq: Promise.resolve(),
     });
     return surfaces.get(sid);
   };
@@ -56,6 +58,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
   function show(sid) {
     const changed = sid !== cur;
     cur = sid;
+    hideDrop();
     $('chat').classList.remove('hidden');
     if (changed) { list.replaceChildren(); dropNodes(); stickBottom = true; }
     if (liveSid !== sid && liveSid && surfaces.has(liveSid)) surfaces.get(liveSid).live = 0;
@@ -82,13 +85,14 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     liveSid = null;
     const was = cur;
     cur = null;
+    hideDrop();
     clearInterval(promptTimer);
     $('chat').classList.add('hidden');
     if (connected && was) rpc('chat.unwatch', {}).catch(() => {});
   }
   // A new connection has no watch: reload with the cursor on next show.
   function disconnected() { gen++; for (const s of surfaces.values()) s.live = 0; }
-  function reset() { surfaces.clear(); cur = null; liveSid = null; gen++; clearInterval(promptTimer); list.replaceChildren(); dropNodes(); $('chat').classList.add('hidden'); }
+  function reset() { for (const s of surfaces.values()) for (const a of [...s.attachments]) dropAttachment(s, a); surfaces.clear(); cur = null; liveSid = null; gen++; clearInterval(promptTimer); list.replaceChildren(); dropNodes(); $('chat').classList.add('hidden'); }
 
   async function load(sid, g) {
     while (g === gen && cur === sid) {
@@ -198,8 +202,10 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
   function send() {
     const sid = cur, s = chatOf(sid);
     const draft = s.draft;
-    if (!draft.trim() || s.awaiting || s.sending) return;
-    const message = composeMessage(draft, []);
+    if (anyUploading(s.attachments)) return toast('附件還在上傳');
+    if (!canSend(draft, s.attachments, s)) return;
+    const sent = s.attachments.filter((a) => a.status === 'done');
+    const message = composeMessage(draft, attachmentPaths(sent));
     s.sending = true;
     renderComposer();
     locked(s, async () => {
@@ -210,6 +216,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
         let enterFailed = false;
         try { await sendInput(sid, '\r', 'key'); } catch { enterFailed = true; }
         if (s.draft === draft) { s.draft = ''; if (sid === cur) $('composer-input').value = ''; }
+        for (const a of sent) dropAttachment(s, a);
         if (enterFailed) { toast('文字已送到終端，但沒有按到 Enter，請到終端確認'); return; }
         const pend = { text: message, queued: sid === cur && status() === 'working', sawUser: false };
         s.pending.push(pend);
@@ -514,15 +521,97 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     const ta = $('composer-input');
     ta.disabled = s.awaiting;
     ta.placeholder = s.awaiting ? '請先回應上面的選單' : '輸入訊息：Enter 送出、Shift+Enter 換行、輸入 / 看指令';
-    const mode = composerButtons(st === 'working', s.draft, 0);
+    const mode = composerButtons(st === 'working', s.draft, s.attachments.filter((a) => a.status === 'done'));
     $('composer-stop').classList.toggle('hidden', mode === 'send');
     $('composer-send').classList.toggle('hidden', mode === 'stop');
-    $('composer-send').disabled = s.awaiting || s.sending || !s.draft.trim();
+    $('composer-send').disabled = !canSend(s.draft, s.attachments, s);
+    $('composer-attach').disabled = s.awaiting;
+    renderAttachments(s);
     $('composer-send').textContent = s.sending ? '送出中…' : mode === 'stop_and_send' ? '排入佇列' : '送出';
     $('composer-now').classList.toggle('hidden', !canSendNow(st, s.awaiting, s.pending.map((p) => p.queued)));
     $('composer-now').disabled = s.sendingNow;
     renderSlash();
   }
+
+  // ---------- attachments ----------
+  function dropAttachment(s, a) {
+    a.cancel = true;
+    if (a.url) URL.revokeObjectURL(a.url);
+    s.attachments = withoutSent(s.attachments, [a.id]);
+  }
+  async function runUpload(sid, s, a) {
+    if (a.cancel) return;
+    const redraw = () => { if (sid === cur && !a.cancel) renderComposer(); };
+    try {
+      a.path = await uploadFile(rpc, sid, a.file, { name: a.name, progress: (d) => { a.done = d; redraw(); }, cancelled: () => a.cancel });
+      a.status = 'done';
+    } catch (e) {
+      if (a.cancel) return;
+      a.status = 'error';
+      a.error = uploadError(e);
+    }
+    redraw();
+  }
+  // Uploads queue per surface (one at a time) but always go to the surface the chip belongs to.
+  function attach(sid, files) {
+    const s = chatOf(sid);
+    for (const file of files) {
+      const a = { id: ++attSeq, file, name: file.name, size: file.size, kind: fileKind(file.name, file.type), status: 'uploading', done: 0, path: null, error: '', url: null, cancel: false };
+      if (a.kind === 'image') a.url = URL.createObjectURL(file);
+      s.attachments.push(a);
+      if (file.size > UPLOAD_LIMIT) { a.status = 'error'; a.error = '超過 200 MB'; continue; }
+      s.upq = s.upq.then(() => runUpload(sid, s, a));
+    }
+    if (sid === cur) renderComposer();
+  }
+  function renderAttachments(s) {
+    const box = $('attachments');
+    box.classList.toggle('hidden', !s.attachments.length);
+    box.replaceChildren(...s.attachments.map((a) => {
+      const chip = el('div', 'att' + (a.status === 'error' ? ' error' : ''));
+      chip.dataset.id = a.id;
+      chip.dataset.status = a.status;
+      if (a.url) { const img = el('img', 'att-thumb'); img.src = a.url; img.alt = ''; chip.append(img); }
+      else chip.append(el('span', 'att-icon', a.kind === 'video' ? '🎬' : '📄'));
+      const meta = el('div', 'att-meta');
+      const sub = el('div', 'att-sub', a.status === 'uploading' ? '上傳中 ' + uploadPercent(a) + '%' : a.status === 'error' ? a.error : formatSize(a.size));
+      meta.append(el('div', 'att-name', a.name), sub);
+      if (a.status === 'uploading') { const p = el('progress'); p.max = 100; p.value = uploadPercent(a); meta.append(p); }
+      const x = el('button', 'att-x', '✕');
+      x.type = 'button';
+      x.title = '移除';
+      x.setAttribute('aria-label', '移除附件');
+      x.onclick = () => { dropAttachment(s, a); renderComposer(); };
+      chip.append(meta, x);
+      return chip;
+    }));
+  }
+  const hasFiles = (ev) => !!ev.dataTransfer && [...(ev.dataTransfer.types || [])].includes('Files');
+  function hideDrop() { dragDepth = 0; $('chat-drop').classList.add('hidden'); }
+  const chatEl = $('chat');
+  chatEl.addEventListener('dragenter', (ev) => { if (cur && hasFiles(ev)) { ev.preventDefault(); dragDepth++; $('chat-drop').classList.remove('hidden'); } });
+  chatEl.addEventListener('dragover', (ev) => { if (cur && hasFiles(ev)) ev.preventDefault(); });
+  chatEl.addEventListener('dragleave', (ev) => { if (cur && hasFiles(ev) && --dragDepth <= 0) hideDrop(); });
+  chatEl.addEventListener('dragend', hideDrop);
+  chatEl.addEventListener('drop', (ev) => {
+    if (!cur || !hasFiles(ev)) return;
+    ev.preventDefault();
+    hideDrop();
+    attach(cur, transferFiles(ev.dataTransfer));
+  });
+  $('composer-input').addEventListener('paste', (ev) => {
+    if (!cur) return;
+    const files = pasteFiles(ev.clipboardData);
+    if (!files.length) return; // no file, or text next to a lone unnamed image: default text paste
+    ev.preventDefault();
+    attach(cur, files);
+  });
+  $('composer-attach').onclick = () => $('composer-file').click();
+  $('composer-file').onchange = (ev) => {
+    const files = [...ev.target.files];
+    ev.target.value = '';
+    if (cur && files.length) attach(cur, files);
+  };
 
   // ---------- composer / slash menu ----------
   let slashSel = 0;
@@ -664,6 +753,6 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     render();
   }
 
-  // items(): test hook for shots.mjs (ids of the shown surface's items).
-  return { show, hide, onUpdate, disconnected, reset, refresh, get current() { return cur; }, items: () => (cur ? chatOf(cur).items.map((i) => i.id) : []) };
+  // attachments(sid): plain chip state for shots.mjs. items(): test hook for shots.mjs (ids of the shown surface's items).
+  return { show, hide, onUpdate, disconnected, reset, refresh, get current() { return cur; }, attachments: (sid = cur) => (sid && surfaces.has(sid) ? surfaces.get(sid).attachments.map(({ id, name, size, kind, status, done, path, error }) => ({ id, name, size, kind, status, done, path, error })) : []), items: () => (cur ? chatOf(cur).items.map((i) => i.id) : []) };
 }

@@ -254,3 +254,35 @@ dialog#ask, dialog#settings { width: 440px; color: var(--on-surface); background
 .pv-img.actual { max-width: none; max-height: none; cursor: zoom-out; }
 .pv-media { display: block; margin: 20px auto; max-width: 100%; max-height: calc(88vh - 140px); }
 audio.pv-media { width: min(520px, 90%); }
+
+/* ---------- attachments / drop / Mac clipboard (phase 5) ---------- */
+#composer-attach { flex: none; width: 38px; height: 38px; padding: 0; font-size: 18px; }
+#attachments { flex: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 14px 0; border-top: 1px solid var(--divider); }
+.att { position: relative; display: flex; align-items: center; gap: 8px; max-width: 260px; padding: 6px 30px 6px 6px;
+  background: var(--surface-variant); border: 1px solid var(--divider); border-radius: 8px; font-size: 12px; }
+.att.error { border-color: var(--red); }
+.att-thumb { width: 44px; height: 44px; flex: none; border-radius: 4px; object-fit: cover; background: var(--bg); }
+.att-icon { width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center;
+  border-radius: 4px; background: var(--bg); font-size: 20px; }
+.att-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-sub { color: var(--on-variant); }
+.att.error .att-sub { color: var(--red); }
+.att progress { width: 120px; height: 6px; }
+.att-x { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border-radius: 50%; font-size: 11px; line-height: 1; }
+#chat { position: relative; }
+.drop-overlay { position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
+  background: rgba(61, 46, 115, 0.55); border: 2px dashed var(--primary); border-radius: 8px; color: var(--on-surface);
+  font-size: 18px; pointer-events: none; }
+#term-upload { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 25; padding: 6px 14px;
+  background: var(--surface-variant); border: 1px solid var(--primary); border-radius: 6px; font-size: 13px; }
+#macclip-btn { margin-top: 6px; width: 100%; }
+dialog#macclip { width: 480px; color: var(--on-surface); background: var(--surface); border: 1px solid var(--divider);
+  border-radius: 12px; padding: 20px 24px; }
+#mc-text { width: 100%; resize: vertical; font: inherit; color: var(--on-surface); background: var(--bg);
+  border: 1px solid var(--divider); border-radius: 6px; padding: 8px; }
+.mc-drop { min-height: 110px; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center;
+  padding: 12px; text-align: center; color: var(--on-variant); border: 2px dashed var(--divider); border-radius: 8px; }
+.mc-drop:focus, .mc-drop.over { outline: none; border-color: var(--primary); color: var(--on-surface); }
+#mc-form .label { font-size: 12px; color: var(--on-variant); margin-top: 8px; display: block; }
+.mc-drop img { max-width: 100%; max-height: 160px; border-radius: 4px; }

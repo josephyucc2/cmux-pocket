@@ -24,6 +24,7 @@ use crate::agent::AgentEventSupervisor;
 use crate::chat::ChatPoller;
 use crate::auth::{build_auth_error_invalid_token, build_auth_error_unauthenticated, verify_token};
 use crate::dispatch::usage::UsageState;
+use crate::dispatch::clipboard::ClipboardCommands;
 use crate::dispatch::{dispatch_rpc, DispatchContext, GatewayCallbacks};
 use crate::error::GatewayError;
 use crate::health::HealthTracker;
@@ -54,6 +55,7 @@ pub struct CmuxGateway {
     clients: Arc<Mutex<Vec<ClientSession>>>,
     surface_identity: SurfaceIdentityMap,
     uploads_root: PathBuf,
+    clipboard: ClipboardCommands,
     updates_dir: PathBuf,
     usage: Arc<UsageState>,
     needs_me_state: PathBuf,
@@ -188,6 +190,7 @@ impl CmuxGateway {
             clients: Arc::new(Mutex::new(Vec::new())),
             surface_identity: SurfaceIdentityMap::new(),
             uploads_root: default_uploads_root(),
+            clipboard: ClipboardCommands::default(),
             updates_dir: default_updates_dir(),
             usage: Arc::new(UsageState::new(default_quota_command("claude-quota"), default_quota_command("codex-quota"))),
             needs_me_state: default_needs_me_state(),
@@ -244,6 +247,12 @@ impl CmuxGateway {
     /// Overrides where `file.upload` stores attachments (tests inject a scratch dir).
     pub fn with_uploads_root(mut self, uploads_root: PathBuf) -> Self {
         self.uploads_root = uploads_root;
+        self
+    }
+
+    /// Overrides the pbcopy / osascript binaries behind `host.clipboard.set` (tests and the dev mock inject fakes).
+    pub fn with_clipboard_commands(mut self, clipboard: ClipboardCommands) -> Self {
+        self.clipboard = clipboard;
         self
     }
 
@@ -503,6 +512,7 @@ impl CmuxGateway {
                 viewport_leases: &self.viewport_leases,
                 identity: &self.surface_identity,
                 uploads_root: &self.uploads_root,
+                clipboard: &self.clipboard,
                 updates_dir: &self.updates_dir,
                 usage: &self.usage,
                 needs_me_state: &self.needs_me_state,
@@ -634,6 +644,7 @@ impl CmuxGateway {
         });
         let stats_handle = tokio::spawn(self.stats.clone().run_rollover());
         let thumb_handle = tokio::spawn(crate::chat::files::run_thumb_pruner());
+        let upload_sweep_handle = tokio::spawn(crate::chat::files::run_upload_sweeper(self.uploads_root.clone()));
         let prompts = crate::dispatch::surface::prompt_dir(&self.uploads_root);
         tokio::task::spawn_blocking(move || {
             crate::dispatch::surface::sweep_prompt_files(&prompts, Duration::from_secs(3600))
@@ -643,6 +654,7 @@ impl CmuxGateway {
         guard.push(stats_handle);
         guard.push(needs_me_handle);
         guard.push(thumb_handle);
+        guard.push(upload_sweep_handle);
         guard.push(chat_handle);
         guard.push(screen_handle);
         guard.push(tree_handle);

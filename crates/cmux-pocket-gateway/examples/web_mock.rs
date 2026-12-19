@@ -2,7 +2,7 @@
 //! Run: cargo run -p cmux-pocket-gateway --example web_mock   (never talks to the real cmux)
 
 use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, MockCmuxBackend, SurfaceAgentLifecycle};
-use cmux_pocket_gateway::CmuxGateway;
+use cmux_pocket_gateway::{dispatch::clipboard::ClipboardCommands, CmuxGateway};
 use base64::Engine;
 use cmux_pocket_protocol::workspace::agent_lifecycle;
 use cmux_pocket_protocol::{display_cell_width, RenderGridFrame};
@@ -393,6 +393,29 @@ fn write_usage_fixtures(tmp: &Path, home: &Path) -> (PathBuf, PathBuf) {
     (script("claude-quota.sh", CLAUDE_QUOTA), script("codex-quota.sh", CODEX_QUOTA))
 }
 
+/// Fake pbcopy / osascript: each call appends one JSON line to clipboard-calls.jsonl next to the scripts.
+/// pbcopy: {"cmd":"pbcopy","stdin_b64":"<base64 of stdin>"}; osascript: {"cmd":"osascript","argv_b64":["<base64 of each arg>",..]}.
+/// Base64 keeps CJK text and quotes safe in plain sh; decode with Buffer.from(s,'base64').toString().
+const FAKE_PBCOPY: &str = r##"#!/bin/sh
+printf '{"cmd":"pbcopy","stdin_b64":"%s"}\n' "$(base64 | tr -d '\n')" >> "$(dirname "$0")/clipboard-calls.jsonl"
+"##;
+const FAKE_OSASCRIPT: &str = r##"#!/bin/sh
+list=""
+for a in "$@"; do list="$list${list:+,}\"$(printf %s "$a" | base64 | tr -d '\n')\""; done
+printf '{"cmd":"osascript","argv_b64":[%s]}\n' "$list" >> "$(dirname "$0")/clipboard-calls.jsonl"
+"##;
+
+fn write_fake_clipboard(tmp: &Path) -> ClipboardCommands {
+    use std::os::unix::fs::PermissionsExt;
+    let make = |name: &str, body: &str| {
+        let p = tmp.join(name);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    ClipboardCommands { pbcopy: make("fake-pbcopy.sh", FAKE_PBCOPY), osascript: make("fake-osascript.sh", FAKE_OSASCRIPT) }
+}
+
 /// Builds the project dir, the Claude config dir and the Claude surface; returns the surface id.
 async fn setup_claude(backend: &MockCmuxBackend, tmp: &Path) -> (String, PathBuf, PathBuf) {
     let project = tmp.join("project");
@@ -608,6 +631,7 @@ async fn run(tmp: PathBuf, home: PathBuf) {
         CmuxGateway::new("127.0.0.1", port, &token, backend.clone())
             .expect("gateway")
             .with_uploads_root(tmp.join("uploads"))
+            .with_clipboard_commands(write_fake_clipboard(&tmp))
             .with_updates_dir(tmp.join("updates"))
             .with_needs_me_state(needs.path.clone())
             .with_needs_me_command(missing.clone())
@@ -631,6 +655,8 @@ async fn run(tmp: PathBuf, home: PathBuf) {
 
     println!("claude surface: {claude_id}  project: {}", project.display());
     println!("needs-me state: {}", needs.path.display());
+    println!("uploads dir: {}", tmp.join("uploads").display());
+    println!("clipboard calls: {}", tmp.join("clipboard-calls.jsonl").display());
     println!("web mock: http://127.0.0.1:{port}/  token: {token}  (Ctrl+C to stop)");
     tokio::select! {
         _ = gateway.clone().run_with_listener(listener) => {}

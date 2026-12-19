@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tracing::info;
 
-use crate::chat::files::{self, MAX_UPLOAD_BYTES};
+use crate::chat::files::{self, MAX_UPLOAD_CHUNK};
 use crate::chat::{self, menu, mode, slash};
 use crate::dispatch::DispatchContext;
 use crate::error::GatewayError;
@@ -310,12 +310,15 @@ async fn upload(
         return fail(ctx, id_val, CODE_INVALID_PARAMS, "data_base64 is required").await;
     };
     // Reject before decoding so an oversized frame cannot cost memory twice.
-    if encoded.len() as u64 > MAX_UPLOAD_BYTES / 3 * 4 + 4 {
+    if encoded.len() > MAX_UPLOAD_CHUNK.div_ceil(3) * 4 {
         return fail(ctx, id_val, CODE_INVALID_PARAMS, "upload too large").await;
     }
     let Ok(data) = B64.decode(encoded) else {
         return fail(ctx, id_val, CODE_INVALID_PARAMS, "data_base64 is not valid base64").await;
     };
+    if data.len() > MAX_UPLOAD_CHUNK {
+        return fail(ctx, id_val, CODE_INVALID_PARAMS, "upload too large").await; // padding slack in the length check above
+    }
     let root = ctx.uploads_root.to_path_buf();
     let name = name.to_string();
     let continue_path = params.get("path").and_then(Value::as_str).map(str::to_string);

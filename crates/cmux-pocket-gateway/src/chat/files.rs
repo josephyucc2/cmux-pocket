@@ -16,7 +16,11 @@ pub const MAX_MARKDOWN_BYTES: u64 = 1 << 20;
 /// Ceiling for `download: true` reads (any file type); the phone fetches it in chunks.
 pub const MAX_DOWNLOAD_BYTES: u64 = 100 << 20;
 const DOWNLOAD_CHUNK: u64 = 1 << 20;
-pub const MAX_UPLOAD_BYTES: u64 = 20 << 20;
+pub const MAX_UPLOAD_BYTES: u64 = 200 << 20;
+/// Largest raw chunk one `file.upload` call may carry (the phone and the web client send 1 MiB).
+pub const MAX_UPLOAD_CHUNK: usize = 1 << 20;
+/// Uploads older than this are swept.
+pub const UPLOAD_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 86400);
 const MAX_NAME_BYTES: usize = 120;
 
 pub const DENIED: &str = "file not accessible";
@@ -274,6 +278,53 @@ pub async fn run_thumb_pruner() {
         tick.tick().await;
         if let Some(dir) = thumb_dir() {
             let _ = tokio::task::spawn_blocking(move || prune_dir(&dir, 200 << 20, 150 << 20)).await;
+        }
+    }
+}
+
+/// Deletes regular files older than `max_age` in the `YYYYMMDD` subfolders of `root`, then those folders if empty.
+/// Symlinks are never followed or removed through: `DirEntry::file_type` does not resolve them.
+pub fn sweep_uploads(root: &Path, max_age: std::time::Duration) {
+    let today = today(); // never removed: an upload may be about to create a file in it
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(max_age) else { return };
+    let Ok(days) = fs::read_dir(root) else { return };
+    for day in days.flatten() {
+        let name = day.file_name();
+        let is_day = name.len() == 8 && name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
+        if !is_day || !day.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(day.path()) else { continue };
+        for f in files.flatten() {
+            let old = f.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).is_some_and(|t| t < cutoff);
+            // metadata() on a DirEntry does not follow symlinks, so a link is never "is_file".
+            if old {
+                if let Err(e) = fs::remove_file(f.path()) {
+                    tracing::warn!(path = %f.path().display(), "upload sweep: remove file failed: {e}");
+                }
+            }
+        }
+        if name == today.as_str() {
+            continue;
+        }
+        match fs::remove_dir(day.path()) {
+            // not empty: files are still young
+            Err(e) if e.kind() != io::ErrorKind::DirectoryNotEmpty => {
+                tracing::warn!(path = %day.path().display(), "upload sweep: remove dir failed: {e}");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Sweep at startup and hourly.
+pub async fn run_upload_sweeper(root: PathBuf) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let root = root.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || sweep_uploads(&root, UPLOAD_MAX_AGE)).await {
+            tracing::warn!("upload sweep task failed: {e}");
         }
     }
 }
@@ -581,10 +632,59 @@ mod tests {
     }
 
     #[test]
+    fn sweep_removes_only_old_regular_files_inside_day_folders() {
+        use std::time::{Duration, SystemTime};
+        let base = scratch("sweep");
+        let root = base.join("uploads");
+        let (old, _) = upload(&root, "old.png", b"o", None).unwrap();
+        let (new, _) = upload(&root, "new.png", b"n", None).unwrap();
+        let day = old.parent().unwrap().to_path_buf();
+        let age = |p: &Path, secs: u64| {
+            File::options().write(true).open(p).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        };
+        age(&old, 3600);
+        let outside = base.join("outside.txt");
+        fs::write(&outside, "keep").unwrap();
+        age(&outside, 3600);
+        symlink(&outside, day.join("link.png")).unwrap();
+        // an old non-day dir and a symlinked day dir are left alone
+        let other = root.join("prompts");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("p.txt"), "p").unwrap();
+        age(&other.join("p.txt"), 3600);
+        let real = base.join("realdir");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("f.txt"), "f").unwrap();
+        age(&real.join("f.txt"), 3600);
+        symlink(&real, root.join("20200101")).unwrap();
+
+        sweep_uploads(&root, Duration::from_secs(600));
+        assert!(!old.exists());
+        assert!(new.exists());
+        assert!(day.join("link.png").symlink_metadata().is_ok());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+        assert!(other.join("p.txt").exists());
+        assert!(real.join("f.txt").exists());
+
+        age(&new, 3600);
+        fs::remove_file(day.join("link.png")).unwrap();
+        sweep_uploads(&root, Duration::from_secs(600));
+        assert!(day.exists(), "today's folder stays even when empty");
+        assert!(day.read_dir().unwrap().next().is_none());
+        let stale = root.join("20200102");
+        fs::create_dir_all(&stale).unwrap();
+        sweep_uploads(&root, Duration::from_secs(600));
+        assert!(!stale.exists(), "an empty older day folder goes");
+        assert!(root.exists());
+    }
+
+    #[test]
     fn upload_limits_and_continuation_bounds() {
         let base = scratch("uplimit");
         let root = base.join("uploads");
-        let (p, _) = upload(&root, "a.bin", &vec![0u8; MAX_UPLOAD_BYTES as usize], None).unwrap();
+        let (p, _) = upload(&root, "a.bin", b"x", None).unwrap();
+        // sparse: grow the file to the limit without writing 200 MB
+        OpenOptions::new().write(true).open(&p).unwrap().set_len(MAX_UPLOAD_BYTES).unwrap();
         assert!(upload(&root, "a", b"1", Some(p.to_str().unwrap())).is_err());
         assert_eq!(fs::metadata(&p).unwrap().len(), MAX_UPLOAD_BYTES);
         // a first chunk over the limit leaves nothing behind
@@ -592,6 +692,7 @@ mod tests {
         let before = fs::read_dir(&dir).unwrap().count();
         assert!(upload(&root, "b.bin", &vec![0u8; MAX_UPLOAD_BYTES as usize + 1], None).is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
+        assert_eq!(MAX_UPLOAD_BYTES, 200 << 20);
 
         // continuation outside the root, via .. or a directory, is refused
         fs::write(base.join("victim.txt"), "v").unwrap();
