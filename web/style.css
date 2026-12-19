@@ -156,7 +156,7 @@ pre.err { color: var(--red); }
 
 /* permission card */
 #chat-prompt { flex: none; margin: 0 auto 10px; width: min(760px, calc(100% - 48px)); background: var(--raised);
-  border: 1px solid var(--divider); border-left: 3px solid var(--accent); border-radius: 14px; padding: 14px 16px; max-height: 45%; overflow-y: auto;
+  border: 1px solid var(--accent); border-radius: 14px; padding: 14px 16px; max-height: 45%; overflow-y: auto;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3); }
 .prompt-body { margin: 0 0 10px; white-space: pre-wrap; font: 12px/1.5 var(--mono);
   background: var(--side); border-radius: 8px; padding: 8px 10px; }
