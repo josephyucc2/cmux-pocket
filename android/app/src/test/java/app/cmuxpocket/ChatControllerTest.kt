@@ -86,7 +86,7 @@ class ChatControllerTest {
         f.controller.bind("a", true, false, SurfaceAgentStatus.IDLE)
         f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE)
         settle()
-        assertEquals("chat.unwatch", f.calls.last { it.method != "chat.commands" }.method)
+        assertEquals("chat.unwatch", f.calls.last { it.method != "chat.commands" && it.method != "chat.models" }.method)
         gate.complete(Unit)
         settle()
         assertEquals("chat.history", f.calls.last { it.method != "chat.prompt" }.method)
@@ -681,6 +681,42 @@ class ChatControllerTest {
         g.handlers["chat.commands"] = { buildJsonObject { put("commands", JsonArray(listOf(buildJsonObject { put("name", "game-release"); put("description", "d"); put("extra", 1) }))) } }
         g.controller.bind("a", true, true, SurfaceAgentStatus.IDLE); settle()
         assertEquals(listOf(SlashCommand("game-release", "d")), g.controller.state.value.slashCommands)
+    }
+
+    private fun catalog(source: String = "catalog") = buildJsonObject {
+        put("source", source); put("account", ".claude-b"); put("fetched_at", JsonNull)
+        put("models", JsonArray(listOf(buildJsonObject { put("id", "claude-opus-5-6"); put("name", "Opus 5.6") })))
+    }
+
+    @Test fun modelCatalogIsSharedByAccountAndSetById() = runTest {
+        val f = Fixture(this); f.standard()
+        var source = "catalog"
+        var reply = true
+        f.handlers["chat.models"] = { if (!reply) error("down"); catalog(source) }
+        val expected = listOf(ChatModel("claude-opus-5-6", "Opus 5.6"))
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE); settle()
+        assertEquals(expected, f.controller.state.value.models)
+        assertEquals(1, f.count("chat.models"))
+        // A second surface of the same account has it even if its own fetch fails.
+        f.controller.bind("b", true, true, SurfaceAgentStatus.IDLE); settle()
+        assertEquals(expected, f.controller.state.value.models)
+        reply = false
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE); settle()
+        assertEquals(expected, f.controller.state.value.models)
+        f.handlers["chat.model.set"] = { buildJsonObject { put("model", "claude-opus-5-6"); put("effort", JsonNull) } }
+        f.controller.setModel("claude-opus-5-6", null); settle()
+        assertEquals("claude-opus-5-6", f.calls.last { it.method == "chat.model.set" }.params["model"]!!.jsonPrimitive.content)
+        // A new session in the same tab asks again.
+        reply = true; source = "fallback"
+        f.updates.emit(history("a", session = "s2")); settle()
+        assertNull(f.controller.state.value.models)
+    }
+
+    @Test fun anOldGatewayLeavesTheAliasList() = runTest {
+        val f = Fixture(this); f.standard()
+        f.controller.bind("a", true, true, SurfaceAgentStatus.IDLE); settle()
+        assertEquals(1, f.count("chat.models"))
+        assertNull(f.controller.state.value.models)
     }
 
     @Test fun modelSetMcpListAndReconnectGoThroughTheGateway() = runTest {

@@ -360,6 +360,24 @@ class ChatLogicTest {
         assertEquals("m" to "low", modelSetResult(r2, "max"))
     }
 
+    @Test fun catalogModelsDecodeAndMatchTheTranscriptId() {
+        val models = Json { ignoreUnknownKeys = true }.decodeFromString<List<ChatModel>>(
+            """[{"id":"claude-opus-5","name":"Opus 5"},{"id":"claude-opus-5-6","name":"Opus 5.6","efforts":["low","xhigh"],"default_effort":"low","new":1},{"id":"claude-haiku-4-5-20251001"}]""",
+        )
+        assertEquals(ChatModel("claude-opus-5", "Opus 5"), models[0])
+        assertEquals("low", models[1].defaultEffort)
+        assertEquals("claude-haiku-4-5-20251001", models[2].name)
+        fun match(id: String?) = currentModel(models, id)?.id
+        assertEquals("claude-opus-5", match("claude-opus-5"))
+        assertEquals("claude-opus-5-6", match("claude-opus-5-6[1m]"))
+        assertEquals("claude-opus-5-6", match("claude-opus-5-6-20261101[1m]"))
+        assertEquals("claude-haiku-4-5-20251001", match("claude-haiku-4-5"))
+        assertNull(match("claude-opus-5-7"))
+        assertNull(currentModel(models.drop(1), "claude-opus-5"))
+        assertNull(match(null))
+        assertEquals(listOf("Low", "Medium", "High", "Extra", "Max", "turbo"), (EFFORTS + "turbo").map(::effortLabel))
+    }
+
     @Test fun mcpServersParseAndReconnectability() {
         val o = Json.parseToJsonElement("""{"servers":[{"name":"a","status":"connected","detail":"26 tools"},{"name":"b","status":"needs_auth"},{"status":"x"}]}""").jsonObject
         assertEquals(listOf(McpServer("a", "connected", "26 tools"), McpServer("b", "needs_auth", "")), parseMcpServers(o))

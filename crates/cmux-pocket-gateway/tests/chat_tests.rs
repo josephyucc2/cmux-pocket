@@ -383,6 +383,41 @@ async fn mode_set_does_not_block_the_connection_and_runs_once_per_surface() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[tokio::test]
+async fn models_come_from_the_catalog_and_an_unknown_id_types_nothing() {
+    let (backend, dir, _) = setup("models");
+    let transcript = dir.join("projects/-p/s.jsonl");
+    std::fs::create_dir_all(dir.join("projects/-p")).unwrap();
+    std::fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    std::fs::write(&transcript, user_line("u1", "first")).unwrap();
+    std::fs::write(dir.join("cache/model-catalog/x-cc.json"), include_str!("fixtures/model-catalog-cc.json")).unwrap();
+    backend.set_claude_session(
+        "UUID-MAIN",
+        Some(ClaudeSession {
+            session_id: "s".into(),
+            transcript_path: transcript.to_string_lossy().into(),
+            cwd: None,
+            launch_working_directory: None,
+        }),
+    );
+    let port = start(backend.clone(), dir.join("uploads")).await;
+    let (mut ws, _) = connect(port).await;
+
+    let res = rpc(&mut ws, "chat.models", json!({"surface_id": SURFACE})).await;
+    let r = &res["result"];
+    assert_eq!(r["source"], "catalog", "{res}");
+    assert_eq!(r["account"], dir.file_name().unwrap().to_str().unwrap());
+    assert!(r["fetched_at"].is_u64());
+    assert_eq!(r["models"].as_array().unwrap().len(), 14);
+    assert_eq!(r["models"][0]["id"], "claude-opus-5-6");
+    assert_eq!(r["models"][0]["default_effort"], "medium");
+
+    let bad = rpc(&mut ws, "chat.model.set", json!({"surface_id": SURFACE, "model": "claude-opus-9-9"})).await;
+    assert_eq!(bad["error"]["code"], -32602, "{bad}");
+    assert!(backend.sent_inputs().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Fake `cmux-needs-me`: appends its args to `<dir>/seen.log`, then exits with `rc`.
 fn fake_needs_me(dir: &std::path::Path, rc: i32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;

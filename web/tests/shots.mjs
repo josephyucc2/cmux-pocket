@@ -439,6 +439,23 @@ try {
   check("chat.answer sent with prompt_id", await until(sentFor(".some(m=>m.method==='chat.answer' && m.params.key==='1' && typeof m.params.prompt_id==='string')")));
   check("menu closes after answer", await until("document.getElementById('chat-prompt').classList.contains('hidden') && !document.getElementById('composer-input').disabled", 15000));
 
+  // model picker: the catalog from chat.models (the native popup is not in screenshots, so the select is shown as a list)
+  await until("document.getElementById('chat-status-text').textContent==='閒置'", 12000);
+  const modelSel = "document.getElementById('chat-model-select')";
+  const ticked = "([..." + modelSel + ".options].find(o => o.textContent.endsWith(' ✓'))?.value)";
+  check("model select lists the catalog", await until("[..." + modelSel + ".children].some(o => o.tagName==='OPTION' && o.textContent.startsWith('Opus 5.6'))", 10000), await js(modelSel + ".textContent"));
+  check("older models sit under 更多模型", await js("!!" + modelSel + ".querySelector('optgroup[label=\"更多模型\"]')?.textContent.includes('Opus 4.6')"));
+  check("deprecated Sonnet 4.6 is not offered", await js("![..." + modelSel + ".options].some(o => o.textContent.includes('Sonnet 4.6'))"));
+  check("the closed label is not a second row, and still shows", await js(modelSel + ".options[0].hidden && " + modelSel + ".selectedIndex===0 && " + modelSel + ".options[0].textContent==='Opus 5.5' && " + modelSel + ".offsetWidth>50"));
+  check("✓ on the transcript's model", (await js(ticked)) === "claude-opus-5-5", await js(ticked));
+  const efforts = await js("[...document.getElementById('chat-effort').options].filter(o => o.value).map(o => o.textContent.replace(' ✓', '')).join()");
+  check("effort select lists the model's levels", efforts === "Low,Medium,High,Extra,Max", efforts);
+  await js("{ const s = " + modelSel + "; s.size = 18; Object.assign(s.style, {position: 'fixed', left: '50%', bottom: '80px', width: '280px', maxWidth: 'none', fieldSizing: 'fixed', zIndex: '1000', background: 'var(--raised)', border: '1px solid var(--on-variant)'}); } true");
+  await shot("62-model-dropdown");
+  await js("{ const s = " + modelSel + "; s.removeAttribute('size'); s.removeAttribute('style'); s.value = 'claude-opus-5-6'; s.dispatchEvent(new Event('change')); } true");
+  check("catalog id sent with chat.model.set", await until(sentFor(".some(m=>m.method==='chat.model.set' && m.params.model==='claude-opus-5-6')")));
+  check("✓ moves to the picked model", await until(ticked + "==='claude-opus-5-6'", 15000), await js(ticked));
+
   // mode selector
   await js("{ const sel = document.getElementById('chat-mode'); sel.value = 'plan'; sel.dispatchEvent(new Event('change')); } true");
   check("mode switch via chat.mode.set", await until(sentFor(".some(m=>m.method==='chat.mode.set' && m.params.mode==='plan')") + " && document.getElementById('chat-mode').value==='plan'", 15000), await js("document.getElementById('chat-mode').value"));

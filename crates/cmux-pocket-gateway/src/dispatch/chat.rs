@@ -2,16 +2,18 @@
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use cmux_pocket_cmux::{CmuxError, TerminalInputKind};
+use cmux_pocket_cmux::{ClaudeSession, CmuxBackend, CmuxError, TerminalInputKind};
 use cmux_pocket_protocol::rpc::{CODE_BACKEND_UNAVAILABLE, CODE_INVALID_PARAMS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::info;
 
 use crate::chat::files::{self, MAX_UPLOAD_CHUNK};
-use crate::chat::{self, menu, mode, slash};
+use crate::chat::{self, menu, mode, models, slash};
 use crate::dispatch::DispatchContext;
 use crate::error::GatewayError;
+use crate::identity::SurfaceIdentityMap;
 
 /// Screen lines read when looking for a menu.
 const SCREEN_LINES: usize = 120;
@@ -41,6 +43,40 @@ async fn backend_fail(
 
 async fn ok(ctx: &DispatchContext<'_>, id_val: &Value, result: Value) -> Result<(), GatewayError> {
     ctx.session.send_json(json!({"id": id_val, "result": result})).await
+}
+
+/// The Claude config dir of the surface's session, else the default account.
+fn config_dir(session: Option<&ClaudeSession>) -> PathBuf {
+    session
+        .and_then(|s| chat::commands::account_of(Path::new(&s.transcript_path)))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
+        .unwrap_or_default()
+}
+
+async fn load_catalog(dir: PathBuf) -> Option<models::Catalog> {
+    tokio::task::spawn_blocking(move || models::load(&dir)).await.ok().flatten()
+}
+
+/// [models::check] for `chat.model.set`, against the surface's catalog and current model.
+async fn check_model(
+    backend: &Arc<dyn CmuxBackend>,
+    identity: &SurfaceIdentityMap,
+    surface_id: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), &'static str> {
+    let session = chat::lookup_session(backend, identity, surface_id).await.ok().flatten();
+    let list = load_catalog(config_dir(session.as_ref())).await.map(|c| c.models).unwrap_or_default();
+    let mut current = Vec::new();
+    if model.is_none() {
+        if let Some(path) = session.map(|s| PathBuf::from(s.transcript_path)) {
+            // The default too: `/model` saves it, while the transcript names the old model until the
+            // next reply, and "switch model, then set effort" must not be refused.
+            current.extend(chat::default_model(Some(&path)).await);
+            current.extend(chat::read_blocking(path, None).await.ok().and_then(|o| o.model).map(|(m, _)| m));
+        }
+    }
+    models::check(&list, model, effort, &current.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 pub(crate) async fn dispatch(
@@ -90,13 +126,19 @@ pub(crate) async fn dispatch(
             // Scanning must never fail the menu: no session just means built-ins + the default account.
             let session = chat::lookup_session(ctx.backend, ctx.identity, surface_id).await.ok().flatten();
             let cwd = session.as_ref().and_then(|s| s.cwd.clone().or_else(|| s.launch_working_directory.clone()));
-            let account = session
-                .as_ref()
-                .and_then(|s| chat::commands::account_of(Path::new(&s.transcript_path)))
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
-                .unwrap_or_default();
+            let account = config_dir(session.as_ref());
             let found = tokio::task::spawn_blocking(move || chat::commands::commands(cwd.as_deref().map(Path::new), &account)).await;
             ok(ctx, id_val, json!({"commands": found.unwrap_or_default()})).await
+        }
+        "chat.models" => {
+            let session = chat::lookup_session(ctx.backend, ctx.identity, surface_id).await.ok().flatten();
+            let dir = config_dir(session.as_ref());
+            let account = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let (list, source, fetched_at) = match load_catalog(dir).await {
+                Some(c) => (c.models, "catalog", Some(c.fetched_at)),
+                None => (models::fallback(), "fallback", None),
+            };
+            ok(ctx, id_val, json!({"models": list, "source": source, "fetched_at": fetched_at, "account": account})).await
         }
         "chat.mode.get" => match mode::get_mode(ctx.backend, surface_id).await {
             Ok(state) => ok(ctx, id_val, json!({"mode": state.map(|s| s.mode)})).await,
@@ -126,12 +168,16 @@ pub(crate) async fn dispatch(
         "chat.model.set" | "chat.mcp.list" | "chat.mcp.reconnect" => {
             let (session, id, backend) = (ctx.session.clone(), id_val.clone(), ctx.backend.clone());
             let (surface_id, method, params) = (surface_id.to_string(), method.to_string(), params.clone());
+            let identity = ctx.identity.clone();
             // Like chat.mode.set: typing and waiting for Claude must not block this connection.
             tokio::spawn(async move {
                 let arg = |key: &str| params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
                 let term = slash::Surface { backend, id: surface_id };
                 let result = match method.as_str() {
-                    "chat.model.set" => slash::set_model(&term, arg("model"), arg("effort")).await,
+                    "chat.model.set" => match check_model(&term.backend, &identity, &term.id, arg("model"), arg("effort")).await {
+                        Ok(()) => slash::set_model(&term, arg("model"), arg("effort")).await,
+                        Err(why) => Err(slash::SlashError::Invalid(why)),
+                    },
                     "chat.mcp.list" => slash::mcp_list(&term).await,
                     _ => slash::mcp_reconnect(&term, arg("name").unwrap_or("")).await,
                 };

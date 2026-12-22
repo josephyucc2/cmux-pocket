@@ -469,7 +469,11 @@ export function modelLabel(id) {
 const MODEL_ALIASES = ['opus', 'sonnet', 'haiku', 'fable'];
 const ONE_M = '[1m]';
 const ONE_M_MODELS = ['opus', 'sonnet'];
+/** Effort ids offered when the current model is not in a catalog; a catalog model lists its own. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
+export const effortLabel = (id) => EFFORT_LABELS[id] ?? id;
+// The alias list below is what a Mac without a model catalog (or an old gateway) gets.
 export const MODEL_OPTIONS = ['opus', 'opus[1m]', 'sonnet', 'haiku', 'fable'];
 const noOneM = (s) => (s.endsWith(ONE_M) ? s.slice(0, -ONE_M.length) : s);
 
@@ -490,6 +494,11 @@ export function currentModelOption(model, defaultModel) {
   return defaultModel && noOneM(defaultModel) === base ? defaultModel : null;
 }
 export const modelOptionLabel = (alias) => cap(noOneM(alias)) + (alias.endsWith(ONE_M) ? '（1M）' : '');
+
+// A transcript may name a model with the 1M tag or a release date the catalog id lacks, and the other way round.
+const catalogKey = (id) => noOneM(id).replace(/-\d{8}$/, '');
+/** The chat.models entry id stands for, or null. */
+export const currentModel = (models, id) => (id ? models.find((m) => catalogKey(m.id) === catalogKey(id)) : null) ?? null;
 
 // ---- slash menu ----
 // shortcut: Claude Code's built-in commands typed by hand; fallback for gateways without chat.commands.

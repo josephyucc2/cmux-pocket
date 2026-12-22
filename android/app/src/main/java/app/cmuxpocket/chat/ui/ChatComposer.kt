@@ -72,6 +72,7 @@ import app.cmuxpocket.chat.SlashCommand
 import app.cmuxpocket.chat.composerButtons
 import app.cmuxpocket.chat.composerExpanded
 import app.cmuxpocket.chat.isImagePath
+import app.cmuxpocket.chat.effortLabel
 import app.cmuxpocket.chat.modelLabel
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import kotlinx.coroutines.Dispatchers
@@ -231,7 +232,7 @@ fun ChatComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = 
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(state.model?.let(::modelLabel) ?: stringResource(R.string.chat_model_placeholder), color = ChatColors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    state.effort?.let { Text(it.replaceFirstChar(Char::uppercase), color = ChatColors.ink2, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
+                    state.effort?.let { Text(effortLabel(it), color = ChatColors.ink2, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
                 }
             },
             trailing = {

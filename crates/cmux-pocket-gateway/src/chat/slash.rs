@@ -15,6 +15,7 @@ use tokio::time::{error::Elapsed, sleep, timeout};
 
 use super::menu::{last_input_box, parse_menu, unbox};
 use super::mode::{claim, parse_mode, Switching};
+use super::models::valid_model;
 
 const SCREEN_LINES: usize = 120;
 const READ_INTERVAL: Duration = Duration::from_millis(150);
@@ -40,7 +41,7 @@ const CTRL_C: &str = "\x03";
 
 /// Aliases `/model` takes; the `[1m]` variants keep the 1M-context default some accounts use.
 pub const MODELS: &[&str] = &["opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]"];
-/// `/effort` options in Claude Code 2.1.339 (every model offered all five).
+/// `/effort` options in Claude Code 2.1.339; what a model without a catalog entry takes.
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 /// MCP server names each surface's last `chat.mcp.list` showed; reconnect only takes these.
@@ -289,8 +290,16 @@ impl<'a> Op<'a> {
     }
 }
 
-/// "Opus 5.5" -> "claude-opus-5-5", the id form the transcript uses.
+/// An effort level id: nothing but a short lowercase word is ever typed after `/effort `.
+pub fn is_level(s: &str) -> bool {
+    (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// "Opus 5.5" -> "claude-opus-5-5", the id form the transcript uses. Some versions reply with the id itself.
 pub fn model_id(label: &str) -> String {
+    if label.starts_with("claude-") {
+        return label.to_string();
+    }
     format!("claude-{}", label.trim().to_lowercase().replace([' ', '.'], "-"))
 }
 
@@ -300,6 +309,9 @@ pub fn parse_model_reply(reply: &str) -> Option<String> {
         .strip_prefix("Set model to ")
         .or_else(|| reply.strip_prefix("Kept model as "))?;
     let label = rest.split(" and ").next()?.split(" (").next()?.trim();
+    // Only the first screen line is read: a narrow terminal can wrap right after "and".
+    // Some versions quote the name in backticks.
+    let label = label.strip_suffix(" and").unwrap_or(label).trim_matches('`');
     (!label.is_empty()).then(|| label.to_string())
 }
 
@@ -307,20 +319,21 @@ pub fn parse_model_reply(reply: &str) -> Option<String> {
 pub fn parse_effort_reply(reply: &str) -> Option<String> {
     let rest = reply.strip_prefix("Set effort level to ")?;
     let level = rest.split([' ', ':']).next()?;
-    EFFORTS.contains(&level).then(|| level.to_string())
+    is_level(level).then(|| level.to_string())
 }
 
 /// `chat.model.set`: `/model` only when `model` is given (saved as the default for new sessions),
-/// then `/effort` when `effort` is given.
+/// then `/effort` when `effort` is given. Which names are offered is [super::models::check]'s job (run
+/// by the caller); the checks here only keep any other character from reaching the terminal.
 pub async fn set_model(term: &dyn Term, model: Option<&str>, effort: Option<&str>) -> Result<Value, SlashError> {
     if model.is_none() && effort.is_none() {
         return Err(SlashError::Invalid("model or effort is required"));
     }
-    if model.is_some_and(|m| !MODELS.contains(&m)) {
-        return Err(SlashError::Invalid("model must be opus, sonnet, haiku, fable, opus[1m] or sonnet[1m]"));
+    if model.is_some_and(|m| !valid_model(m)) {
+        return Err(SlashError::Invalid("model is not a valid model name"));
     }
-    if effort.is_some_and(|e| !EFFORTS.contains(&e)) {
-        return Err(SlashError::Invalid("effort must be low, medium, high, xhigh or max"));
+    if effort.is_some_and(|e| !is_level(e)) {
+        return Err(SlashError::Invalid("effort is not a valid level"));
     }
     let op = Op::start(term)?;
     let r = timeout(MODEL_TIMEOUT, async {
@@ -330,7 +343,10 @@ pub async fn set_model(term: &dyn Term, model: Option<&str>, effort: Option<&str
             let before = op.type_command(&cmd).await?;
             let reply = op.await_result(&cmd, before, true).await?;
             let label = parse_model_reply(&reply).ok_or_else(|| refused(format!("切換模型失敗：{reply}")))?;
-            let id = model_id(&label) + if alias.ends_with("[1m]") { "[1m]" } else { "" };
+            let mut id = model_id(&label);
+            if alias.ends_with("[1m]") && !id.ends_with("[1m]") {
+                id.push_str("[1m]");
+            }
             set_model = Some((id, label));
         }
         let mut set_effort = None;
@@ -508,6 +524,9 @@ mod tests {
     fn parses_model_and_effort_replies() {
         assert_eq!(parse_model_reply("Set model to Opus 5.5 and saved as your default for new sessions").as_deref(), Some("Opus 5.5"));
         assert_eq!(parse_model_reply("Kept model as Opus 5.5").as_deref(), Some("Opus 5.5"));
+        for wrapped in ["Set model to claude-opus-5-6 and", "Set model to `claude-opus-5-6` and", "Kept model as claude-opus-5-6 ("] {
+            assert_eq!(parse_model_reply(wrapped).as_deref(), Some("claude-opus-5-6"), "{wrapped}");
+        }
         assert_eq!(parse_model_reply("Unknown model: foo"), None);
         assert_eq!(model_id("Sonnet 5.5"), "claude-sonnet-5-5");
         assert_eq!(
@@ -690,6 +709,35 @@ mod tests {
         assert_eq!(r["model"], "claude-opus-5-5[1m]");
         assert!(matches!(set_model(&t, None, None).await, Err(SlashError::Invalid(_))));
         assert!(matches!(set_model(&t, Some("opus\n/clear"), None).await, Err(SlashError::Invalid(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_catalog_id_is_typed_and_either_reply_form_reads_back() {
+        for (i, (typed, reply, label, id)) in [
+            ("claude-opus-5-6", "Set model to `Opus 5.6` and saved as your default for new sessions", "Opus 5.6", "claude-opus-5-6"),
+            ("claude-opus-5-6", "Set model to `claude-opus-5-6` and saved as your default for new sessions", "claude-opus-5-6", "claude-opus-5-6"),
+            ("claude-opus-5-6[1m]", "Set model to claude-opus-5-6[1m] and saved as your default for new sessions", "claude-opus-5-6[1m]", "claude-opus-5-6[1m]"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cmd = format!("/model {typed}");
+            let t = Fake::new(&format!("slash-id-{i}"), Sim::default(), move |s, k| {
+                let d = s.draft.clone();
+                if k != ENTER || d != cmd {
+                    return false;
+                }
+                s.reply(&d, reply);
+                true
+            });
+            let r = set_model(&t, Some(typed), None).await.unwrap();
+            assert_eq!(r, json!({"model": id, "label": label, "effort": null}));
+        }
+        let t = Fake::new("slash-id-bad", Sim::default(), none);
+        for (model, effort) in [(Some("claude-opus-5-6; rm"), None), (Some("claude-opus-5-6\n"), None), (None, Some("low\n/clear")), (None, Some("Low"))] {
+            assert!(matches!(set_model(&t, model, effort).await, Err(SlashError::Invalid(_))), "{model:?} {effort:?}");
+        }
+        assert!(t.sent().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

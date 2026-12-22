@@ -5,6 +5,7 @@ pub mod diff;
 pub mod files;
 pub mod menu;
 pub mod mode;
+pub mod models;
 pub mod slash;
 pub mod transcript;
 
@@ -115,7 +116,7 @@ fn settled_stat(stat: Option<(u64, SystemTime)>, out: &ReadOut) -> Option<(u64, 
     stat.filter(|(len, _)| out.offset >= *len)
 }
 
-async fn read_blocking(path: PathBuf, after: Option<Cursor>) -> Result<ReadOut, CmuxError> {
+pub(crate) async fn read_blocking(path: PathBuf, after: Option<Cursor>) -> Result<ReadOut, CmuxError> {
     tokio::task::spawn_blocking(move || read_chat(&path, after))
         .await
         .map_err(|e| CmuxError::unavailable(format!("transcript read failed: {e}")))?

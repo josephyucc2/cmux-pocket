@@ -452,6 +452,8 @@ async fn setup_claude(backend: &MockCmuxBackend, tmp: &Path) -> (String, PathBuf
     std::fs::create_dir_all(cfg.join("projects/-mock-project")).unwrap();
     std::fs::create_dir_all(cfg.join("commands")).unwrap();
     std::fs::write(cfg.join("settings.json"), r#"{"model":"opus[1m]"}"#).unwrap();
+    std::fs::create_dir_all(cfg.join("cache/model-catalog")).unwrap();
+    std::fs::write(cfg.join("cache/model-catalog/mock-cc.json"), include_str!("../tests/fixtures/model-catalog-cc.json")).unwrap();
     std::fs::write(cfg.join("commands/deploy-test.md"), "---\ndescription: 部署到測試環境\n---\n把目前的建置部署到測試環境。\n").unwrap();
     let path = cfg.join(format!("projects/-mock-project/{SESSION_ID}.jsonl"));
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
@@ -539,6 +541,21 @@ async fn fake_claude(backend: Arc<MockCmuxBackend>, gateway: Arc<CmuxGateway>, n
                     Phase::Idle
                 }
                 (p @ Phase::Working(..), _) => p,
+                // `/model` shows in the input box, then echoes with its reply above it.
+                (Phase::Idle, "\r") if draft.starts_with("/model ") => {
+                    let d = std::mem::take(&mut draft);
+                    let boxed = format!("{}\n❯ {d}\n", "─".repeat(80));
+                    let done = format!("❯ {d}\n  ⎿  Set model to `{}` and saved as your default for new sessions\n{}\n❯ \n", &d[7..], "─".repeat(80));
+                    let screen = backend.read_screen_text(&surface, 120).await.unwrap_or_default();
+                    show_screen(&backend, &surface, &screen.replace(&boxed, &done));
+                    Phase::Idle
+                }
+                (Phase::Idle, s) if draft.is_empty() && s.starts_with("/model ") => {
+                    draft.push_str(s);
+                    let screen = backend.read_screen_text(&surface, 120).await.unwrap_or_default();
+                    show_screen(&backend, &surface, &screen.replace("❯ \n", &format!("❯ {s}\n")));
+                    Phase::Idle
+                }
                 (Phase::Idle, "\r") if !draft.trim().is_empty() => {
                     let d = std::mem::take(&mut draft);
                     t.user(&d);

@@ -24,9 +24,6 @@ import app.cmuxpocket.R
 import app.cmuxpocket.chat.*
 import kotlinx.coroutines.launch
 
-private val MODEL_NAMES = listOf("opus" to "Opus", "sonnet" to "Sonnet", "haiku" to "Haiku", "fable" to "Fable")
-private val EFFORT_NAMES = listOf("low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "xHigh", "max" to "Max")
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
@@ -51,50 +48,71 @@ private fun PillButton(@StringRes label: Int, enabled: Boolean, modifier: Modifi
     ) { Text(stringResource(label), color = if (enabled) ChatColors.bg else ChatColors.ink3, fontSize = 15.sp, fontWeight = FontWeight.Medium) }
 }
 
+@Composable
+private fun ModelRows(rows: List<Pair<String, String>>, selected: String?, enabled: Boolean, onSelect: (String) -> Unit) {
+    Column(Modifier.clip(RoundedCornerShape(16.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        rows.forEach { (value, label) ->
+            val on = value == selected
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).background(ChatColors.composer)
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(value) }.padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, Modifier.weight(1f), color = if (on) ChatColors.blue else ChatColors.ink, fontSize = 16.sp, fontWeight = if (on) FontWeight.Medium else null)
+                if (on) Icon(ChatIcons.Check, null, tint = ChatColors.blue, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
 /** Opens from the model capsule in the composer. The call runs in the controller: closing the sheet does not stop it. */
 @Composable
 internal fun ChatModelSheet(state: ChatUiState, actions: ChatActions, onDismiss: () -> Unit) {
-    val current = currentModelOption(state.model, state.defaultModel)
-    var model by remember { mutableStateOf(current) }
-    var effort by remember { mutableStateOf(state.effort?.takeIf { e -> EFFORT_NAMES.any { it.first == e } }) }
+    val models = state.models
+    val current = if (models == null) currentModelOption(state.model, state.defaultModel) else currentModel(models, state.model)?.id
+    // Keyed on having a catalog, not on the list: a refetch must not drop the user's pick.
+    var model by remember(models != null) { mutableStateOf(current) }
+    var effort by remember { mutableStateOf(state.effort) }
     // The modelApplied count when this sheet's apply was sent; null before that.
     var sentAt by remember { mutableStateOf<Int?>(null) }
     val busy = state.modelBusy
     Sheet(onDismiss) { close ->
         LaunchedEffect(state.modelApplied) { if (sentAt?.let { state.modelApplied > it } == true) close() }
         SheetHeader(ChatIcons.Close, stringResource(R.string.chat_close), stringResource(R.string.chat_model_title), null) { close() }
-        Column(Modifier.clip(RoundedCornerShape(16.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            MODEL_OPTIONS.forEach { alias ->
-                val on = alias == model
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).background(ChatColors.composer)
-                        .selectable(selected = on, enabled = !busy, role = Role.RadioButton) { model = alias }.padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(modelOptionLabel(alias), Modifier.weight(1f), color = if (on) ChatColors.blue else ChatColors.ink, fontSize = 16.sp, fontWeight = if (on) FontWeight.Medium else null)
-                    if (on) Icon(ChatIcons.Check, null, tint = ChatColors.blue, modifier = Modifier.size(20.dp))
-                }
+        if (models == null) {
+            ModelRows(MODEL_OPTIONS.map { it to modelOptionLabel(it) }, model, !busy) { model = it }
+            if (current == null && modelAlias(state.model)?.removeSuffix("[1m]") in listOf("opus", "sonnet")) {
+                Text(stringResource(R.string.chat_model_1m_unknown), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        } else {
+            val (overflow, main) = models.partition { it.section == "overflow" }
+            ModelRows(main.map { it.id to it.name }, model, !busy) { model = it }
+            if (overflow.isNotEmpty()) {
+                Text(stringResource(R.string.chat_model_more), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp, top = 14.dp, bottom = 6.dp))
+                ModelRows(overflow.map { it.id to it.name }, model, !busy) { model = it }
             }
         }
-        if (current == null && modelAlias(state.model)?.removeSuffix("[1m]") in listOf("opus", "sonnet")) {
-            Text(stringResource(R.string.chat_model_1m_unknown), color = ChatColors.ink3, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ChatColors.composer).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            EFFORT_NAMES.forEach { (value, name) ->
-                val on = value == effort
-                Box(
-                    Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(9.dp)).background(if (on) ChatColors.chip else Color.Transparent)
-                        .selectable(selected = on, enabled = !busy, role = Role.RadioButton) { effort = value },
-                    Alignment.Center,
-                ) { Text(name, color = if (on) ChatColors.ink else ChatColors.ink2, fontSize = 12.sp, maxLines = 1) }
+        // The selected model's own levels; a level it does not list is neither shown as picked nor sent.
+        val efforts = models?.find { it.id == model }?.efforts ?: EFFORTS
+        val pickedEffort = effort?.takeIf { it in efforts }
+        if (efforts.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ChatColors.composer).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                efforts.forEach { value ->
+                    val on = value == pickedEffort
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(9.dp)).background(if (on) ChatColors.chip else Color.Transparent)
+                            .selectable(selected = on, enabled = !busy, role = Role.RadioButton) { effort = value },
+                        Alignment.Center,
+                    ) { Text(effortLabel(value), color = if (on) ChatColors.ink else ChatColors.ink2, fontSize = 12.sp, maxLines = 1) }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
         if (sentAt != null && !busy) state.modelError?.let { Text(it, color = ChatColors.amber, fontSize = 14.sp, modifier = Modifier.padding(bottom = 10.dp)) }
         // Only what changed is sent: re-sending the same model would drop a 1M default or ask to re-read the history.
         val newModel = model.takeIf { it != current }
-        val newEffort = effort.takeIf { it != state.effort }
+        val newEffort = pickedEffort.takeIf { it != state.effort }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PillButton(R.string.chat_model_apply, enabled = !busy && (newModel != null || newEffort != null)) {
                 sentAt = state.modelApplied

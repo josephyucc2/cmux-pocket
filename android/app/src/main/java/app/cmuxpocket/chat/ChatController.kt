@@ -78,6 +78,8 @@ private class SurfaceChat {
     var commands: List<SlashCommand>? = null
     /** settings.json "model" of the account (may carry [1m]); transcript ids never do. */
     var defaultModel: String? = null
+    /** Key into the model catalogs; null = none for this session's account. */
+    var account: String? = null
     // One lock per surface: a long MCP reconnect on one must not block the others.
     val inputMutex = Mutex()
     var stopping = false
@@ -127,6 +129,8 @@ class ChatController(
     private val json = Json { ignoreUnknownKeys = true }
     private val surfaces = HashMap<String, SurfaceChat>()
     private val uploadJobs = HashMap<String, Job>()
+    /** Model catalogs by account (config dir name), shared by its surfaces. */
+    private val catalogs = HashMap<String, List<ChatModel>>()
     private var cur: String? = null
     private var status = SurfaceAgentStatus.UNKNOWN
     private var active = false
@@ -193,6 +197,7 @@ class ChatController(
             if (loadJob == null) {
                 loadJob = scope.launch { unwatchJob?.join(); loadLoop(surfaceId) }
                 scope.launch { fetchCommands(surfaceId) }
+                scope.launch { fetchModels(surfaceId) }
             }
             // [send] can discover a menu before the agent state catches up, so follow either signal.
             if (promptJob == null) promptJob = scope.launch {
@@ -252,6 +257,8 @@ class ChatController(
         s.items = mergeChatItems(s.items, r.items, r.reset).takeLast(MAX_ITEMS)
         s.pending = if (r.reset && !sameSession) emptyList() else dropMatched(s.pending, fresh)
         prunePending(s)
+        // A new Claude session in the same tab may run under another account.
+        if (!sameSession && s.loaded) scope.launch { fetchModels(sid) }
         if (!sameSession) { s.model = null; s.effort = null; s.defaultModel = null; s.mode = null; s.unsupportedModes = emptySet() }
         if (r.model != null) { s.model = r.model; s.effort = r.effort }
         if (r.defaultModel != null) s.defaultModel = r.defaultModel
@@ -292,6 +299,25 @@ class ChatController(
         } catch (e: CancellationException) { throw e } catch (e: Exception) {}
     }
 
+    /** Only a real catalog is kept; "fallback" drops back to the aliases, an old Gateway (error) changes nothing. */
+    private suspend fun fetchModels(sid: String) {
+        try {
+            val r = callRpc("chat.models", buildJsonObject { put("surface_id", sid) }, 10_000).jsonObject
+            when (r["source"]?.jsonPrimitive?.contentOrNull) {
+                "fallback" -> chatOf(sid).account = null
+                "catalog" -> {
+                    val list = json.decodeFromJsonElement<List<ChatModel>>(r["models"] ?: return)
+                    val account = r["account"]?.jsonPrimitive?.contentOrNull
+                    if (list.isEmpty() || account == null) return
+                    catalogs[account] = list
+                    chatOf(sid).account = account
+                }
+                else -> return
+            }
+            if (sid == cur) publish()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {}
+    }
+
     private fun publish() {
         val sid = cur
         val s = sid?.let { surfaces[it] }
@@ -302,6 +328,7 @@ class ChatController(
             canSendNow = canSendNow(status, s.awaiting, s.pending.map { it.queued }), sendingNow = s.sendingNow,
             model = s.model, effort = s.effort, defaultModel = s.defaultModel, slashBusy = s.modelBusy || s.mcp.busy, slashCommands = s.commands ?: SLASH_COMMANDS, mode = s.mode, unsupportedModes = s.unsupportedModes,
             modelBusy = s.modelBusy, modelError = s.modelError, modelApplied = s.modelApplied, mcp = s.mcp,
+            models = s.account?.let { catalogs[it] },
         )
     }
 

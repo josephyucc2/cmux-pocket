@@ -7,7 +7,7 @@ import { formatSize } from './preview.js';
 import {
   agentStatus, statusLabel, mergeChatItems, buildChatRows, dropMatched, composeMessage, canSendNow, attachmentPaths, anyUploading, canSend, uploadPercent, withoutSent, composerButtons,
   downloadablePath, scanPaths, isImagePath, CHAT_IMAGE_PREFIX, realFilePath, toolLabel, modelLabel, MODEL_OPTIONS, EFFORTS,
-  currentModelOption, modelOptionLabel, groupToolRows, groupSummary, SLASH_COMMANDS, slashMatches, promptAnswerable, promptFoldKey,
+  currentModelOption, modelOptionLabel, effortLabel, currentModel, groupToolRows, groupSummary, SLASH_COMMANDS, slashMatches, promptAnswerable, promptFoldKey,
   CLAUDE_ACCOUNTS, normalizeClaudeAccount, pushRecentFolder, claudeCwdCandidates, classifyClaudeStartError, startErrorText,
 } from './chatlogic.js';
 
@@ -36,12 +36,13 @@ const hasCjk = (s) => /[一-鿿]/.test(s || '');
 
 export function createChat({ rpc, clientId, findSurface, toast, selectSurface, getWorkspaces, getSelected, preview }) {
   const surfaces = new Map();
+  const catalogs = new Map(); // account -> chat.models list: tabs of one Claude account share it
   let attSeq = 0, dragDepth = 0;
   let cur = null, gen = 0, promptTimer = 0, lastStatus = 'unknown';
   const chatOf = (sid) => {
     if (!surfaces.has(sid)) surfaces.set(sid, {
       items: [], cursor: null, sessionId: null, hasSession: false, loaded: false, pending: [], draft: '',
-      model: null, effort: null, defaultModel: null, mode: null, unsupported: new Set(), commands: null,
+      model: null, effort: null, defaultModel: null, mode: null, unsupported: new Set(), commands: null, account: null,
       awaiting: false, prompt: null, promptKey: null, promptChanged: false, answering: false, answeredAt: 0,
       expanded: new Set(), groupsOpen: new Set(), promptOpen: new Set(), showRows: PAGE_ROWS, sending: false, sendingNow: false,
       stopping: false, modelBusy: false, busy: Promise.resolve(), live: 0, attachments: [], upq: Promise.resolve(),
@@ -72,6 +73,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
       s.live = gen + 1;
       load(sid, gen);
       fetchCommands(sid);
+      fetchModels(sid);
       refreshMode(sid);
     }
     clearInterval(promptTimer);
@@ -93,7 +95,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
   }
   // A new connection has no watch: reload with the cursor on next show.
   function disconnected() { gen++; for (const s of surfaces.values()) s.live = 0; }
-  function reset() { for (const s of surfaces.values()) for (const a of [...s.attachments]) dropAttachment(s, a); surfaces.clear(); cur = null; liveSid = null; gen++; clearInterval(promptTimer); list.replaceChildren(); dropNodes(); $('chat').classList.add('hidden'); }
+  function reset() { for (const s of surfaces.values()) for (const a of [...s.attachments]) dropAttachment(s, a); surfaces.clear(); catalogs.clear(); cur = null; liveSid = null; gen++; clearInterval(promptTimer); list.replaceChildren(); dropNodes(); $('chat').classList.add('hidden'); }
 
   async function load(sid, g) {
     while (g === gen && cur === sid) {
@@ -118,6 +120,8 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     s.items = mergeChatItems(s.items, items, !!r.reset).slice(-MAX_ITEMS);
     s.pending = r.reset && !same ? [] : dropMatched(s.pending, fresh);
     prunePending(s);
+    // A new session in a loaded tab may run under another account.
+    if (!same && s.loaded) fetchModels(sid);
     if (!same) { s.model = null; s.effort = null; s.defaultModel = null; s.mode = null; s.unsupported = new Set(); }
     if (r.model) { s.model = r.model; s.effort = r.effort ?? null; }
     if (r.default_model) s.defaultModel = r.default_model;
@@ -134,6 +138,15 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
       const r = await rpc('chat.commands', { surface_id: sid }, 10000);
       if (r && Array.isArray(r.commands) && r.commands.length) chatOf(sid).commands = r.commands;
     } catch {}
+  }
+  async function fetchModels(sid) {
+    try {
+      const r = await rpc('chat.models', { surface_id: sid }, 10000);
+      const s = chatOf(sid);
+      if (r?.source === 'catalog' && Array.isArray(r.models) && r.models.length) { catalogs.set(r.account, r.models); s.account = r.account; }
+      else if (r?.source === 'fallback') s.account = null;
+      if (sid === cur) renderHeader();
+    } catch {} // old gateway or timeout: keep what we have
   }
   function refreshMode(sid) {
     const s = chatOf(sid);
@@ -474,8 +487,24 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
 
   function options(select, first, entries) {
     select.replaceChildren();
-    if (first) { const o = el('option', '', first); o.value = ''; select.append(o); }
-    for (const [v, t, disabled] of entries) { const o = el('option', '', t); o.value = v; o.disabled = !!disabled; select.append(o); }
+    const add = (to, [v, t, disabled]) => { const o = el('option', '', t); o.value = v; o.disabled = !!disabled; to.append(o); };
+    if (first) { add(select, ['', first]); select.firstChild.hidden = true; } // the closed select's text, not a choice
+    for (const e of entries) {
+      if (!Array.isArray(e[1])) { add(select, e); continue; }
+      const g = el('optgroup'); // [label, entries]
+      g.label = e[0];
+      for (const sub of e[1]) add(g, sub);
+      select.append(g);
+    }
+  }
+  function modelEntries(s, catalog, now) {
+    if (!catalog) {
+      const cm = currentModelOption(s.model, s.defaultModel);
+      return MODEL_OPTIONS.map((m) => [m, modelOptionLabel(m) + (m === cm ? ' ✓' : '')]);
+    }
+    const row = (m) => [m.id, m.name + (m === now ? ' ✓' : '')];
+    const more = catalog.filter((m) => m.section === 'overflow').map(row);
+    return [...catalog.filter((m) => m.section !== 'overflow').map(row), ...(more.length ? [['更多模型', more]] : [])];
   }
   function renderHeader() {
     if (!cur) return;
@@ -486,10 +515,13 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     for (const id of ['chat-mode', 'chat-model-select', 'chat-effort']) $(id).classList.toggle('hidden', !s.hasSession);
     options($('chat-mode'), s.mode ? null : '模式：讀不到', MODES.map(([v, t]) => [v, t + (s.unsupported.has(v) ? '（不支援）' : ''), s.unsupported.has(v)]));
     $('chat-mode').value = s.mode || '';
-    const cm = currentModelOption(s.model, s.defaultModel);
-    options($('chat-model-select'), s.modelBusy ? '切換中…' : s.model ? modelLabel(s.model) : '模型', MODEL_OPTIONS.map((m) => [m, modelOptionLabel(m) + (m === cm ? ' ✓' : '')]));
-    options($('chat-effort'), s.effort || '思考強度', EFFORTS.map((e) => [e, e + (e === s.effort ? ' ✓' : '')]));
-    $('chat-model-select').disabled = $('chat-effort').disabled = s.modelBusy;
+    const catalog = catalogs.get(s.account);
+    const now = catalog ? currentModel(catalog, s.model) : null;
+    const efforts = now ? now.efforts : EFFORTS;
+    options($('chat-model-select'), s.modelBusy ? '切換中…' : s.model ? modelLabel(s.model) : '模型', modelEntries(s, catalog, now));
+    options($('chat-effort'), s.effort ? effortLabel(s.effort) : '思考強度', efforts.map((e) => [e, effortLabel(e) + (e === s.effort ? ' ✓' : '')]));
+    $('chat-model-select').disabled = s.modelBusy;
+    $('chat-effort').disabled = s.modelBusy || !efforts.length;
   }
 
   function renderPrompt(s) {

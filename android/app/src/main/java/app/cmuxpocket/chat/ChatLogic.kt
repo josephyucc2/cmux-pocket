@@ -3,6 +3,7 @@ package app.cmuxpocket.chat
 import app.cmuxpocket.protocol.SurfaceInfo
 import app.cmuxpocket.ui.SurfaceAgentStatus
 import app.cmuxpocket.ui.agentStatus
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -520,6 +521,35 @@ fun currentModelOption(model: String?, defaultModel: String?): String? {
 /** `opus[1m]` -> `Opus（1M）`. */
 fun modelOptionLabel(alias: String): String =
     alias.removeSuffix(ONE_M).replaceFirstChar { it.uppercase() } + if (alias.endsWith(ONE_M)) "（1M）" else ""
+
+/** One entry of `chat.models`: Claude Code's live catalog, so new models need no app update. */
+@Serializable
+data class ChatModel(
+    val id: String,
+    val name: String = id,
+    val description: String = "",
+    /** `main` or `overflow`. */
+    val section: String = "main",
+    /** Effort ids; empty for a model without effort levels. */
+    val efforts: List<String> = emptyList(),
+    @SerialName("default_effort") val defaultEffort: String? = null,
+)
+
+private val MODEL_DATE = Regex("-\\d{8}$")
+private fun catalogKey(id: String) = id.removeSuffix(ONE_M).replace(MODEL_DATE, "")
+
+/** The catalog entry for a transcript id, ignoring [1m] and a date suffix on both sides; otherwise exact. */
+fun currentModel(models: List<ChatModel>, id: String?): ChatModel? =
+    id?.let { m -> models.find { catalogKey(it.id) == catalogKey(m) } }
+
+fun effortLabel(id: String): String = when (id) {
+    "low" -> "Low"
+    "medium" -> "Medium"
+    "high" -> "High"
+    "xhigh" -> "Extra"
+    "max" -> "Max"
+    else -> id
+}
 
 /** Model and effort to show after `chat.model.set`: the result's effort wins, else the one picked. */
 fun modelSetResult(result: JsonObject, pickedEffort: String?): Pair<String?, String?> =

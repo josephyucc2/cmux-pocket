@@ -364,3 +364,17 @@ test('tool / thinking runs group into one summary line', () => {
   assert.equal(L.groupSummary([{ type: 'tools', tools: [tool('Edit'), tool('Bash', 'running')] }]), '修改了 1 個檔案、執行了 1 個指令（進行中）');
   assert.equal(L.groupSummary([{ type: 'tools', tools: [tool('Bash', 'waiting')] }]), '執行了 1 個指令（等你許可）');
 });
+
+test('effort labels and catalog model matching', () => {
+  assert.deepEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(L.effortLabel), ['Low', 'Medium', 'High', 'Extra', 'Max', 'ultra']);
+  const models = [{ id: 'claude-opus-5-6' }, { id: 'claude-haiku-4-5-20251001' }, { id: 'claude-sonnet-5-5[1m]' }];
+  const hit = (id) => L.currentModel(models, id)?.id ?? null;
+  assert.equal(hit('claude-opus-5-6'), 'claude-opus-5-6');
+  assert.equal(hit('claude-opus-5-6[1m]'), 'claude-opus-5-6');
+  assert.equal(hit('claude-opus-5-6-20261101[1m]'), 'claude-opus-5-6');
+  assert.equal(hit('claude-haiku-4-5'), 'claude-haiku-4-5-20251001');
+  assert.equal(hit('claude-sonnet-5-5-20261001'), 'claude-sonnet-5-5[1m]');
+  assert.equal(hit('claude-opus-5'), null);
+  assert.equal(hit(null), null);
+  assert.equal(hit('gpt-5'), null);
+});

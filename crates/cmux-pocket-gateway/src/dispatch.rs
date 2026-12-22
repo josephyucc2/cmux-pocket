@@ -107,7 +107,7 @@ pub async fn dispatch_rpc<'a>(
         }
 
         "chat.session" | "chat.history" | "chat.unwatch" | "chat.prompt" | "chat.answer"
-        | "chat.mode.get" | "chat.mode.set" | "chat.model.set" | "chat.mcp.list"
+        | "chat.mode.get" | "chat.mode.set" | "chat.model.set" | "chat.models" | "chat.mcp.list"
         | "chat.mcp.reconnect" | "chat.commands" | "file.read" | "chat.image"
         | "file.upload" => chat::dispatch(&ctx, &id_val, method, &params).await,
 
