@@ -1,6 +1,7 @@
 //! Tokio and tokio-tungstenite WebSocket Gateway runtime for cmux-pocket.
 
 pub mod agent;
+pub mod artifacts;
 pub mod auth;
 pub mod chat;
 pub mod dispatch;

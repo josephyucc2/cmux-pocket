@@ -9,6 +9,7 @@ import { icon } from './icons.js';
 import { initDialog, confirmDialog, promptDialog } from './dialog.js';
 import { createUsage } from './usage.js';
 import { createNeedsMe, NOTIF_KINDS } from './needsme.js';
+import { createArtifacts } from './artifacts.js';
 import { loadSettings, saveSettings, zoomStep } from './settings.js';
 
 const TOKEN_KEY = 'cmuxPocket.token';
@@ -168,6 +169,7 @@ async function bootstrap() {
     await rpc('mobile.events.subscribe', { topics: ['terminal.render_grid', 'workspace.tree', 'mobile.sync.delta', 'agent.session.completed', 'needsMe.changed', 'needsMe.alert'], stream_id: uuid() });
     await refreshWorkspaces();
     needs.load();
+    artifacts.load();
     if (sock !== ws) return;
     authed = true;
     attempt = 0;
@@ -579,8 +581,9 @@ $('term').addEventListener('contextmenu', async (ev) => {
 window.addEventListener('resize', () => { view.fit(); placeKbd(); });
 
 const preview = createPreview({ rpc, toast });
+const artifacts = createArtifacts({ rpc, toast });
 const chat = createChat({
-  rpc, clientId, findSurface, toast, preview,
+  rpc, clientId, findSurface, toast, preview, artifacts,
   selectSurface,
   getWorkspaces: () => state.workspaces,
   getSelected: () => state.selected,
@@ -588,7 +591,7 @@ const chat = createChat({
 initDialog();
 
 const usage = createUsage({ rpc, onClose: () => usage.hide() });
-$('usage-btn').onclick = () => { needs.hide(); usage.show(); };
+$('usage-btn').onclick = () => { needs.hide(); artifacts.hide(); usage.show(); };
 const needs = createNeedsMe({
   rpc, toast,
   settings: () => settings,
@@ -600,11 +603,13 @@ const needs = createNeedsMe({
     for (const w of state.workspaces) for (const s of w.surfaces || []) if (s.id === id) return (w.name || '') + ' › ' + surfLabel(s);
     return null;
   },
-  select: (id) => { usage.hide(); needs.hide(); selectSurface(id).catch(() => {}); },
+  select: (id) => { usage.hide(); needs.hide(); artifacts.hide(); selectSurface(id).catch(() => {}); },
   selected: () => state.selected,
   onChange: () => renderAll(),
 });
-$('needs-btn').onclick = () => { usage.hide(); needs.show(); };
+$('needs-btn').onclick = () => { usage.hide(); artifacts.hide(); needs.show(); };
+$('artifacts-btn').prepend(icon('artifact'));
+$('artifacts-btn').onclick = () => { usage.hide(); needs.hide(); artifacts.show(); };
 
 // ---------- settings ----------
 function notifyStateText() {
@@ -685,6 +690,7 @@ $('logout').onclick = async () => {
   chat.reset();
   usage.hide();
   needs.hide();
+  artifacts.reset();
   const old = ws;
   ws = null;
   authed = false;

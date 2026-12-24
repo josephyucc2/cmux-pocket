@@ -301,6 +301,26 @@ dialog#ask, dialog#settings { width: 440px; padding: 24px; }
 .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .kinds { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-left: 24px; }
 
+/* ---------- artifacts ---------- */
+.artifact-pin { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; padding: 0;
+  border: 0; background: none; color: var(--on-variant); font-size: 16px; line-height: 1; vertical-align: middle; }
+.artifact-pin::before { content: '☆'; }
+.artifact-pin[aria-pressed="true"] { color: var(--accent); }
+.artifact-pin[aria-pressed="true"]::before { content: '★'; }
+.md .artifact-pin { margin: -6px 0; } /* 32px target without stretching the text line */
+.a-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#artifact-pins { flex: none; display: flex; flex-direction: column; gap: 1px; max-height: 30vh; overflow-y: auto; }
+#artifact-pins:empty { display: none; }
+.a-quick { flex: none; padding-left: 32px; text-decoration: none; font-size: 13px; }
+#artifacts-q { flex: none; margin: 14px 20px 0; max-width: 900px; font: inherit; padding: 8px 12px; color: var(--on-surface);
+  background: var(--bg); border: 1px solid var(--divider); border-radius: 8px; }
+#artifacts-q:focus { outline: none; border-color: var(--accent); }
+.a-row { flex: none; display: flex; align-items: center; gap: 4px; width: 100%; max-width: 900px; padding-right: 8px;
+  background: rgba(255, 255, 255, 0.05); border-radius: 8px; }
+.a-link { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border-radius: 8px; color: inherit; text-decoration: none; }
+@media (hover: hover) and (pointer: fine) { .a-link:hover { background: var(--hover); } }
+.a-meta { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--on-variant); }
+
 /* ---------- file preview ---------- */
 #preview { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; }
 #pv { width: min(1100px, 92vw); height: 88vh; display: flex; flex-direction: column; background: var(--card);

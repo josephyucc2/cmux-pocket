@@ -731,6 +731,94 @@ try {
   await js("document.getElementById('mc-close').click(); true");
   check("dialog closes", await until("!document.getElementById('macclip').open"));
 
+  // ---------- artifacts: panel, search, hostile titles, pins, chat pin button (leaves no pins behind) ----------
+  {
+  const aUrl = (id) => "https://claude.ai/artifact/" + id;
+  const [aUx, aPlan, aXss] = [aUrl("TvHjfGudSVj9Kzh58uZn5p"), aUrl("8eEnrxVLz91CTy8NyQCYyf"), aUrl("HostileImgTitle0000001")];
+  const xssTitle = "<img src=x onerror=window.__xss=1>惡意標題";
+  const aRows = "document.querySelectorAll('#artifacts .a-row').length";
+  const aTitles = (sel) => "[...document.querySelectorAll('" + sel + " .a-title')].map(e => e.textContent)";
+  const pinned = aTitles("#artifact-pins");
+  const noInject = "window.__xss===undefined && !document.querySelector('#artifacts img, #artifact-pins img')";
+  const star = (scope, url) => "[...document.querySelectorAll('" + scope + " button.artifact-pin')].filter(b => b.dataset.artifact===" + JSON.stringify(url) + ").at(-1)";
+  const press = (scope, url) => js("(() => { " + star(scope, url) + ".click(); return true; })()");
+  const pressed = (scope, url, on) => until(star(scope, url) + "?.getAttribute('aria-pressed')===" + JSON.stringify(String(on)));
+  const search = (q) => js("(() => { const i = document.getElementById('artifacts-q'); i.value = " + JSON.stringify(q) + "; i.dispatchEvent(new Event('input', {bubbles: true})); return true; })()");
+  const linkAttrs = (sel) => js("[...document.querySelectorAll('" + sel + "')].map(a => [a.getAttribute('href'), a.target, a.rel])");
+
+  await js("document.getElementById('artifacts-btn').click(); true");
+  check("artifact panel lists the fixtures", await until(aRows + "===6 && !document.querySelector('#artifacts .a-scanning')", 20000), await js(aTitles("#artifacts")));
+  const titles = await js(aTitles("#artifacts"));
+  check("artifacts newest first, untrusted titles literal and cleaned", titles.slice(0, 5).join("|") === ["共編 UX 提案", "開會時怎麼用情境盤點表", "worker 產的報告", xssTitle, "安全gnp.exe"].join("|") && titles[5]?.startsWith("長") && titles[5].length <= 121, titles);
+  check("only the worker artifact is tagged", await js("[...document.querySelectorAll('#artifacts .a-row')].map(r => r.textContent.includes('worker 帳號')).join()==='false,false,true,false,false,false'"));
+  check("hostile title renders as text: no script, no <img>", await js(noInject));
+  const links = await linkAttrs("#artifacts a.a-link");
+  check("artifact rows are real new-tab links", links.length === 6 && links[0][0] === aUx && links.every(([h, t, r]) => h.startsWith(aUrl("")) && t === "_blank" && r === "noopener noreferrer"), links);
+  await shot("63-artifacts-hostile");
+  await search("worker");
+  check("artifact search filters by title, case-insensitive", await until(aRows + "===1") && (await js(aTitles("#artifacts") + "[0]")) === "worker 產的報告");
+  await search("提案");
+  await until(aRows + "===1");
+  await shot("63-artifacts-search");
+  await search("沒有這個標題");
+  check("artifact search empty state", await until(aRows + "===0 && document.getElementById('artifacts-body').textContent.includes('沒有符合的 Artifact')"));
+  await search("");
+  await until(aRows + "===6");
+
+  check("no pins initially", await js("document.querySelectorAll('#artifact-pins a').length===0"));
+  await press("#artifacts", aXss);
+  await pressed("#artifacts", aXss, true);
+  await press("#artifacts", aUx);
+  check("pin -> sidebar rows in pin order", await until(pinned + ".join('|')===" + JSON.stringify(xssTitle + "|共編 UX 提案")) && await pressed("#artifacts", aUx, true) && await js(noInject), await js(pinned));
+  const quick = await linkAttrs("#artifact-pins a");
+  check("pinned rows are new-tab links", quick.length === 2 && quick[1][0] === aUx && quick.every(([, t, r]) => t === "_blank" && r === "noopener noreferrer"), quick);
+  await shot("63-artifacts-panel");
+  await press("#artifacts", aXss);
+  await pressed("#artifacts", aXss, false);
+  await press("#artifacts", aUx);
+  check("unpin -> sidebar rows gone", await until("document.querySelectorAll('#artifact-pins a').length===0") && await pressed("#artifacts", aUx, false) && await js(sent + ".filter(m => m.method==='artifacts.pin').map(m => m.params.pinned).join()==='true,true,false,false'"), await js(sent + ".filter(m => m.method==='artifacts.pin').map(m => m.params)"));
+  await js("document.getElementById('artifacts-close').click(); true");
+
+  await clickSurf("Claude 關卡編輯器");
+  await until("!document.getElementById('chat').classList.contains('hidden') && __pocket.chat.current===" + JSON.stringify(claudeId) + " && !document.getElementById('composer-input').disabled", 15000);
+  await js("(() => { const ta = document.getElementById('composer-input'); ta.value = '給我 artifact 連結'; ta.dispatchEvent(new Event('input', {bubbles: true})); document.getElementById('composer-send').click(); return true; })()");
+  check("chat artifact link gets an unpinned pin button", await until(star("#chat-list", aPlan) + " && !" + star("#chat-list", aPlan) + ".classList.contains('hidden')", 20000) && await pressed("#chat-list", aPlan, false));
+  check("chat pin button is a 32px target", await js("(() => { const r = " + star("#chat-list", aPlan) + ".getBoundingClientRect(); return r.width >= 32 && r.height >= 32; })()"));
+  await press("#chat-list", aPlan);
+  check("chat pin button pins", await pressed("#chat-list", aPlan, true) && await until(pinned + ".join()==='開會時怎麼用情境盤點表'"), await js(pinned));
+  await js("(() => { " + star("#chat-list", aPlan) + ".scrollIntoView({block: 'center'}); return true; })()");
+  await sleep(300);
+  await shot("63-artifacts-chat");
+  await js("document.getElementById('artifacts-btn').click(); true");
+  await shot("63-artifacts-sidebar");
+  await pressed("#artifacts", aPlan, true);
+  await press("#artifacts", aPlan);
+  check("unpin in the panel repaints the cached chat row", await pressed("#chat-list", aPlan, false) && await until("document.querySelectorAll('#artifact-pins a').length===0"));
+  await js("document.getElementById('artifacts-close').click(); true");
+  // Many pins: the pinned rows scroll, the footer buttons under them stay on screen. A second client does the pinning.
+  const peer = new WebSocket("ws://127.0.0.1:" + PORT + "/");
+  await new Promise((r, j) => { peer.onopen = r; peer.onerror = j; });
+  const replies = new Map();
+  peer.onmessage = (ev) => { const m = JSON.parse(ev.data); replies.get(m.id || m.type)?.(m); };
+  const call = (id, frame) => new Promise((r) => { replies.set(id, r); peer.send(JSON.stringify(frame)); });
+  await call("auth_ok", { type: "auth", token: "mock-token" });
+  const pinMany = (on) => Promise.all(Array.from({ length: 30 }, (_, i) => call("p" + i, { id: "p" + i, method: "artifacts.pin", params: { url: aUrl("ManyPinsArtifact" + i), pinned: on, title: "釘選項目 " + i } })));
+  const reload = async (rows) => { await js("document.getElementById('artifacts-btn').click(); document.getElementById('artifacts-close').click(); true"); return until("document.querySelectorAll('#artifact-pins a').length===" + rows); };
+  await pinMany(true);
+  check("30 pins show in the sidebar", await reload(30));
+  await layoutAt(1366, 768, false);
+  const many = await js("(() => { const p = document.getElementById('artifact-pins'), b = document.getElementById('settings-btn'), r = b.getBoundingClientRect(); return {bottom: r.bottom, h: innerHeight, page: document.scrollingElement.scrollHeight, hit: b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), client: p.clientHeight, scroll: p.scrollHeight}; })()");
+  check("30 pins at 1366x768: 設定 stays on screen, pins scroll", many.bottom <= many.h && many.page <= many.h && many.hit && many.scroll > many.client, many);
+  await shot("63-artifacts-many-pins");
+  await resetSize();
+  await pinMany(false);
+  await reload(0);
+  peer.close();
+
+  await clickSurf("android-app");
+  await until("__pocket.state.view==='terminal' && document.getElementById('chat').classList.contains('hidden')");
+  }
+
   check("never reports viewport", !(await js(sent + ".some(m=>/viewport/.test(m.method))")));
   mock.kill("SIGKILL");
   check("shows reconnecting", await until("__pocket.state.status==='reconnecting'"));

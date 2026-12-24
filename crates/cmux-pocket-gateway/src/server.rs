@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 use crate::agent::AgentEventSupervisor;
+use crate::artifacts::ArtifactStore;
 use crate::chat::ChatPoller;
 use crate::auth::{build_auth_error_invalid_token, build_auth_error_unauthenticated, verify_token};
 use crate::dispatch::usage::UsageState;
@@ -59,6 +60,7 @@ pub struct CmuxGateway {
     updates_dir: PathBuf,
     usage: Arc<UsageState>,
     needs_me_state: PathBuf,
+    artifacts: Arc<ArtifactStore>,
     needs_me_seen: Arc<crate::dispatch::needs_me::SeenMarker>,
     priority_surfaces: Arc<Mutex<HashSet<String>>>,
     refresh_trigger: Arc<Notify>,
@@ -140,6 +142,13 @@ fn default_updates_dir() -> PathBuf {
     home.join("Library/Application Support/cmux-pocket-chat/updates")
 }
 
+fn default_artifacts() -> Arc<ArtifactStore> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    Arc::new(ArtifactStore::for_home(&home))
+}
+
 fn default_quota_command(name: &str) -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -194,6 +203,7 @@ impl CmuxGateway {
             updates_dir: default_updates_dir(),
             usage: Arc::new(UsageState::new(default_quota_command("claude-quota"), default_quota_command("codex-quota"))),
             needs_me_state: default_needs_me_state(),
+            artifacts: default_artifacts(),
             needs_me_seen: Arc::new(crate::dispatch::needs_me::SeenMarker::new(default_quota_command("cmux-needs-me"))),
             priority_surfaces: Arc::new(Mutex::new(HashSet::new())),
             refresh_trigger: Arc::new(Notify::new()),
@@ -217,6 +227,13 @@ impl CmuxGateway {
     /// Overrides where `update.*` RPCs look for `latest.json` and the APK.
     pub fn with_updates_dir(mut self, updates_dir: PathBuf) -> Self {
         self.updates_dir = updates_dir;
+        self
+    }
+
+    /// Overrides the transcript trees behind `artifacts.*` (the first is the main account's) and
+    /// where the index and pins are kept.
+    pub fn with_artifact_dirs(mut self, roots: Vec<PathBuf>, support_dir: PathBuf) -> Self {
+        self.artifacts = Arc::new(ArtifactStore::new(roots, support_dir));
         self
     }
 
@@ -517,6 +534,7 @@ impl CmuxGateway {
                 usage: &self.usage,
                 needs_me_state: &self.needs_me_state,
                 needs_me_seen: &self.needs_me_seen,
+                artifacts: &self.artifacts,
                 callbacks: self.as_ref(),
             };
 

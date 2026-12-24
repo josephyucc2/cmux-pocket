@@ -145,6 +145,11 @@ class TerminalViewModel : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     private val _needsMe = MutableStateFlow<app.cmuxpocket.needsme.NeedsMeState?>(null)
     val needsMe: StateFlow<app.cmuxpocket.needsme.NeedsMeState?> = _needsMe.asStateFlow()
+    private val _artifacts = MutableStateFlow<app.cmuxpocket.artifacts.ArtifactsState?>(null)
+    val artifacts: StateFlow<app.cmuxpocket.artifacts.ArtifactsState?> = _artifacts.asStateFlow()
+    private val _artifactsError = MutableStateFlow<String?>(null)
+    val artifactsError: StateFlow<String?> = _artifactsError.asStateFlow()
+    private val artifactsMutex = Mutex()
 
 
     /** Last authoritative geometry observed while this client pinned nothing. */
@@ -564,6 +569,7 @@ class TerminalViewModel : ViewModel() {
      */
     fun onAppForegrounded() {
         fetchNeedsMe()
+        fetchArtifacts() // pins can change from the web client and are not pushed
         if (wsClient.statusFlow.value == ConnectionStatus.CONNECTED) update.autoCheck()
         val target = lastConnectionTarget ?: return
         if (manualDisconnect) return
@@ -614,6 +620,47 @@ class TerminalViewModel : ViewModel() {
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Log.w(tag, "needsMe.get failed", e)
+            }
+        }
+    }
+
+    /** One `artifacts.list` at a time, so an older answer never lands after the re-list that follows a pin. */
+    suspend fun loadArtifacts() = artifactsMutex.withLock {
+        if (wsClient.statusFlow.value != ConnectionStatus.CONNECTED) return@withLock
+        try {
+            val parsed = app.cmuxpocket.artifacts.parseArtifacts(wsClient.callRpc("artifacts.list", JsonObject(emptyMap()), 10_000))
+            if (parsed != null) _artifacts.value = parsed
+            _artifactsError.value = if (parsed == null) app.cmuxpocket.artifacts.artifactsErrorText(null) else null
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w(tag, "artifacts.list failed", e)
+            _artifactsError.value = app.cmuxpocket.artifacts.artifactsErrorText(e.message)
+        }
+    }
+
+    fun fetchArtifacts() {
+        viewModelScope.launch { loadArtifacts() }
+    }
+
+    fun pinArtifact(url: String, pinned: Boolean, title: String, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                wsClient.callRpc(
+                    "artifacts.pin",
+                    JsonObject(
+                        mapOf(
+                            "url" to kotlinx.serialization.json.JsonPrimitive(url),
+                            "pinned" to kotlinx.serialization.json.JsonPrimitive(pinned),
+                            "title" to kotlinx.serialization.json.JsonPrimitive(title),
+                        ),
+                    ),
+                    10_000,
+                )
+                loadArtifacts()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(tag, "artifacts.pin failed", e)
+                onError(app.cmuxpocket.artifacts.artifactsErrorText(e.message))
             }
         }
     }
@@ -831,6 +878,7 @@ class TerminalViewModel : ViewModel() {
                         .let { wsClient.sendVisibility(it.visible, it.view, it.surfaceId) }
                     _statusMessage.value = "Ready"
                     fetchNeedsMe()
+                    fetchArtifacts()
                     _connectionReadiness.value = ConnectionReadiness(
                         step = ConnectionStep.READY,
                         started = true,
@@ -1615,6 +1663,8 @@ class TerminalViewModel : ViewModel() {
         _gatewayCapabilities.value = emptySet()
         capabilitiesGeneration = -1
         _needsMe.value = null
+        _artifacts.value = null
+        _artifactsError.value = null
         _phoneWidthStates.value = emptyMap()
     }
 

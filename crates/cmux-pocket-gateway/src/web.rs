@@ -30,6 +30,7 @@ static FILES: &[(&str, &str, &[u8])] = &[
     ("/web/preview.js", JS, include_bytes!("../../../web/preview.js")),
     ("/web/files.js", JS, include_bytes!("../../../web/files.js")),
     ("/web/macclip.js", JS, include_bytes!("../../../web/macclip.js")),
+    ("/web/artifacts.js", JS, include_bytes!("../../../web/artifacts.js")),
 ];
 
 const HEAD_MAX: usize = 8 * 1024;

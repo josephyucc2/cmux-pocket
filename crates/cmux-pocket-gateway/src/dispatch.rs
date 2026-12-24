@@ -13,6 +13,7 @@ use crate::session::ClientSession;
 use crate::surface_locks::SurfaceLockManager;
 use crate::viewport::ViewportLeaseManager;
 
+pub mod artifacts;
 pub mod chat;
 pub mod clipboard;
 pub mod client;
@@ -48,6 +49,7 @@ pub struct DispatchContext<'a> {
     pub usage: &'a Arc<usage::UsageState>,
     pub needs_me_state: &'a Path,
     pub needs_me_seen: &'a needs_me::SeenMarker,
+    pub artifacts: &'a Arc<crate::artifacts::ArtifactStore>,
     pub callbacks: &'a (dyn GatewayCallbacks + 'a),
 }
 
@@ -118,6 +120,7 @@ pub async fn dispatch_rpc<'a>(
         }
         "update.check" | "update.download" => update::dispatch(&ctx, &id_val, method, &params).await,
         "needsMe.get" => needs_me::dispatch(&ctx, &id_val).await,
+        "artifacts.list" | "artifacts.pin" => artifacts::dispatch(&ctx, &id_val, method, &params).await,
         "usage.accounts" => usage::dispatch(&ctx, &id_val, &params).await,
 
         _ => send_unknown_method(&ctx, &id_val, method).await,

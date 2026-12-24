@@ -51,6 +51,9 @@ fun LandscapeSidebar(
     onRenameSurface: ((SurfaceInfo) -> Unit)? = null,
     onSettingsClick: () -> Unit,
     onFloatingWindowClick: (() -> Unit)? = null,
+    pinnedArtifacts: List<app.cmuxpocket.artifacts.Artifact> = emptyList(),
+    onOpenArtifacts: () -> Unit = {},
+    onOpenArtifact: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = CmuxTheme.colors
@@ -159,6 +162,17 @@ fun LandscapeSidebar(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            item(key = "artifacts") {
+                                app.cmuxpocket.artifacts.ArtifactQuickAccess(
+                                    pinned = pinnedArtifacts,
+                                    onOpenList = onOpenArtifacts,
+                                    onOpen = onOpenArtifact,
+                                    rowColor = theme.surfaceVariant,
+                                    textColor = theme.onSurface,
+                                    fontSize = 12,
+                                )
+                            }
+
                             item(key = "hdr_workspaces") {
                                 Row(
                                     modifier = Modifier
@@ -370,6 +384,13 @@ fun LandscapeSidebar(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            // Titles do not fit the rail: pins show once it is expanded.
+                            item(key = "collapsed_artifacts") {
+                                IconButton(onClick = onOpenArtifacts, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Star, contentDescription = "Artifact", tint = theme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                                }
+                            }
+
                             items(activeSurfaces, key = { "collapsed_surf_${it.id}" }) { surf ->
                                 val isSurfSelected = surf.id == selectedSurfaceId
                                 val iconBg = if (isSurfSelected) theme.tabActiveBg else Color.Transparent

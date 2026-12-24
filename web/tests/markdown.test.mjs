@@ -141,6 +141,22 @@ test('pathOf makes file links', () => {
   assert.equal(tags('[ok](https://a.b/c.js)', 'a', { pathOf })[0].getAttribute('href'), 'https://a.b/c.js');
 });
 
+test('artifactOf adds a pin button after matching links only', () => {
+  const u = 'https://claude.ai/artifact/8eEnrxVLz91CTy8NyQCYyf';
+  const artifactOf = (url) => (url === u ? url : null);
+  const [b] = tags('做好了：[盤點表](' + u + ') 和 [別的](https://a.b)', 'button', { artifactOf });
+  assert.deepEqual(b.attrs, { class: 'artifact-pin', type: 'button', 'data-artifact': u, 'data-title': '盤點表' });
+  assert.equal(tags('[別的](https://a.b)', 'button', { artifactOf }).length, 0);
+  // bare and <auto> links have no title of their own; tables and lists get the button too
+  for (const s of [u, '<' + u + '>', '- 看 ' + u + '。', '| a |\n|---|\n| ' + u + ' |']) {
+    const found = tags(s, 'button', { artifactOf });
+    assert.equal(found.length, 1, s);
+    assert.equal(found[0].getAttribute('data-title'), null, s);
+  }
+  assert.equal(tags('[x](' + u + ')', 'button').length, 0);
+  assert.equal(tags('`' + u + '`', 'button', { artifactOf }).length, 0);
+});
+
 test('every element is allowlisted', () => {
   const sample = [
     '# h\n\npara\nline <b>x</b>', '- a\n  1. b\n> q\n---', '| a | b |\n|---|---|\n| 1 | 2 |',

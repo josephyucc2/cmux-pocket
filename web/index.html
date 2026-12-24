@@ -27,6 +27,8 @@
     <div id="sidebar"></div>
     <div id="side-foot">
       <button id="needs-btn" type="button" class="side-item"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1 1H3z"/><path d="M6.75 14.25h2.5"/></svg><span>待我處理</span><span id="needs-badge" class="nbadge hidden"></span></button>
+      <button id="artifacts-btn" type="button" class="side-item"><span>Artifact</span></button>
+      <div id="artifact-pins" aria-label="釘選的 Artifact"></div>
       <button id="usage-btn" type="button" class="side-item"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5h11M4.5 11V8M8 11V4M11.5 11V6.5"/></svg><span>用量</span></button>
       <button id="macclip-btn" type="button" class="side-item" title="把文字或圖片放進 Mac 的剪貼簿"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.25" y="2.75" width="9.5" height="11.5" rx="1.5"/><path d="M6 2.75V1.75h4v1M5.75 7h4.5M5.75 9.75h3"/></svg><span>傳到 Mac 剪貼簿</span></button>
       <button id="settings-btn" type="button" class="side-item" title="設定" aria-label="設定"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.25"/><path d="M8 1.75v1.75M8 12.5v1.75M1.75 8H3.5M12.5 8h1.75M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/></svg><span>設定</span></button>
@@ -85,6 +87,11 @@
       <section id="needs" class="panel hidden" aria-label="待我處理">
         <div class="panel-head"><h2>待我處理</h2><span class="spacer"></span><button id="needs-close" type="button" aria-label="關閉">✕</button></div>
         <div id="needs-body" class="panel-body"></div>
+      </section>
+      <section id="artifacts" class="panel hidden" aria-label="Artifact">
+        <div class="panel-head"><h2>Artifact</h2><span class="spacer"></span><button id="artifacts-close" type="button" aria-label="關閉">✕</button></div>
+        <input id="artifacts-q" type="search" placeholder="搜尋標題" aria-label="搜尋標題" autocomplete="off" spellcheck="false">
+        <div id="artifacts-body" class="panel-body"></div>
       </section>
       <div id="toast" class="hidden" role="status"></div>
     </div>

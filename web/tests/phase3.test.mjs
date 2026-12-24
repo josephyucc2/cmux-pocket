@@ -97,7 +97,7 @@ test('settings normalize + zoom step', () => {
 });
 
 test('phase-3 modules never use HTML sinks and never ask for permission on load', () => {
-  for (const f of ['usage.js', 'needsme.js', 'dialog.js', 'settings.js', 'app.js', 'preview.js', 'files.js', 'chat.js']) {
+  for (const f of ['usage.js', 'needsme.js', 'dialog.js', 'settings.js', 'app.js', 'preview.js', 'files.js', 'chat.js', 'artifacts.js']) {
     const src = readFileSync(new URL('../' + f, import.meta.url), 'utf8');
     assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(src), f + ': HTML sink');
     assert.ok(!/window\.(confirm|alert|prompt)\(|[^.\w](confirm|alert)\(/.test(src), f + ': native dialog');

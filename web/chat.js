@@ -3,6 +3,7 @@
 import { renderMarkdown, linkifyText } from './markdown.js';
 import { readChunks, uploadFile, uploadError, transferFiles, pasteFiles, fileKind, UPLOAD_LIMIT } from './files.js';
 import { icon } from './icons.js';
+import { isArtifactUrl } from './artifacts.js';
 import { formatSize } from './preview.js';
 import {
   agentStatus, statusLabel, mergeChatItems, buildChatRows, dropMatched, composeMessage, canSendNow, attachmentPaths, anyUploading, canSend, uploadPercent, withoutSent, composerButtons,
@@ -34,7 +35,7 @@ function el(tag, cls, text) {
 }
 const hasCjk = (s) => /[一-鿿]/.test(s || '');
 
-export function createChat({ rpc, clientId, findSurface, toast, selectSurface, getWorkspaces, getSelected, preview }) {
+export function createChat({ rpc, clientId, findSurface, toast, selectSurface, getWorkspaces, getSelected, preview, artifacts }) {
   const surfaces = new Map();
   const catalogs = new Map(); // account -> chat.models list: tabs of one Claude account share it
   let attSeq = 0, dragDepth = 0;
@@ -399,7 +400,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
   }
   function markdown(text) {
     const md = el('div', 'md');
-    md.append(renderMarkdown(text, { pathOf: downloadablePath, scan: scanPaths }));
+    md.append(renderMarkdown(text, { pathOf: downloadablePath, scan: scanPaths, artifactOf: (u) => (isArtifactUrl(u) ? u : null) }));
     return md;
   }
   // One muted line per run of tool / thinking rows; expanding it shows the cards (cached row nodes) as before.
@@ -480,6 +481,7 @@ export function createChat({ rpc, clientId, findSurface, toast, selectSurface, g
     for (const [k, c] of nodeCache) if (!seen.has(k)) { revokeThumbs(c.node); nodeCache.delete(k); }
     const top = list.scrollTop;
     list.replaceChildren(...nodes);
+    artifacts.paint(list);
     list.scrollTop = stickBottom ? list.scrollHeight : top;
     renderPrompt(s);
     renderComposer();

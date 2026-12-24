@@ -154,6 +154,15 @@ function inline(src, parent, ctx, inA = false, depth = 0) {
     a.setAttribute('rel', 'noopener noreferrer');
     fill(a);
     parent.appendChild(a);
+    const artifact = ctx.artifactOf && ctx.artifactOf(url);
+    if (typeof artifact !== 'string') return;
+    // Stateless on purpose: the owner paints pinned / not pinned onto it.
+    const pin = doc.createElement('button');
+    pin.className = 'artifact-pin';
+    pin.setAttribute('type', 'button');
+    pin.setAttribute('data-artifact', artifact);
+    if (a.textContent !== url) pin.setAttribute('data-title', a.textContent);
+    parent.appendChild(pin);
   };
   const bareUrl = (url) => mkLink(url, (a) => a.appendChild(doc.createTextNode(url)));
 
@@ -368,6 +377,6 @@ export function renderMarkdown(text, opts = {}) {
   const doc = opts.doc || globalThis.document;
   const frag = doc.createDocumentFragment();
   const lines = String(text ?? '').split(/\r?\n/).map((l) => l.replace(/^\t+/, (t) => '    '.repeat(t.length)));
-  blocks(lines, frag, { doc, pathOf: opts.pathOf, scan: opts.scan });
+  blocks(lines, frag, { doc, pathOf: opts.pathOf, scan: opts.scan, artifactOf: opts.artifactOf });
   return frag;
 }

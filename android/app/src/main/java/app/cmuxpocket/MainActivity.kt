@@ -692,6 +692,21 @@ fun CmuxApp(
             onDismiss = { showUsage = false },
         )
     }
+    val artifacts by viewModel.artifacts.collectAsState()
+    var showArtifacts by remember { mutableStateOf(false) }
+    if (showArtifacts) {
+        val artifactsError by viewModel.artifactsError.collectAsState()
+        app.cmuxpocket.artifacts.ArtifactsSheet(
+            state = artifacts,
+            error = artifactsError,
+            connected = status == ConnectionStatus.CONNECTED,
+            load = viewModel::loadArtifacts,
+            onPin = { a ->
+                viewModel.pinArtifact(a.url, !a.pinned, a.title) { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+            },
+            onDismiss = { showArtifacts = false },
+        )
+    }
     val needsMe by viewModel.needsMe.collectAsState()
     val needsMeOn = gatewayCapabilities.contains("needs_me.v1")
     val chatJumpKey by viewModel.chatJumpToLatest.collectAsState()
@@ -891,7 +906,10 @@ fun CmuxApp(
                     onCloseWorkspace = { key -> requestCloseWorkspace(key) },
                     onRenameSurface = { surf -> renamingSurface = surf },
                     onSettingsClick = { showSettingsDialog = true },
-                    onFloatingWindowClick = if (floatingWindowEnabled) onEnterFloatingWindow else null
+                    onFloatingWindowClick = if (floatingWindowEnabled) onEnterFloatingWindow else null,
+                    pinnedArtifacts = artifacts?.pinnedItems.orEmpty(),
+                    onOpenArtifacts = { showArtifacts = true },
+                    onOpenArtifact = { url -> app.cmuxpocket.artifacts.openArtifact(context, url) },
                 )
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     ConnectionReadinessNotice(
@@ -1213,6 +1231,9 @@ fun CmuxApp(
                         Toast.makeText(context, "cmux 裡找不到這個分頁", Toast.LENGTH_SHORT).show()
                     }
                 },
+                pinnedArtifacts = artifacts?.pinnedItems.orEmpty(),
+                onOpenArtifacts = { showArtifacts = true },
+                onOpenArtifact = { url -> app.cmuxpocket.artifacts.openArtifact(context, url) },
                 onDismissRequest = { showSessionSurfaceDrawer = false },
                 pinnedKeys = pinnedTabKeys,
                 onTogglePin = { surface ->

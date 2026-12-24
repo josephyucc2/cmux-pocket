@@ -67,6 +67,9 @@ fun SessionSurfaceDrawer(
     modifier: Modifier = Modifier,
     needsMe: app.cmuxpocket.needsme.NeedsMeState? = null,
     onOpenNeedsMeItem: (app.cmuxpocket.needsme.NeedsMeItem) -> Unit = {},
+    pinnedArtifacts: List<app.cmuxpocket.artifacts.Artifact> = emptyList(),
+    onOpenArtifacts: () -> Unit = {},
+    onOpenArtifact: (String) -> Unit = {},
     pinnedKeys: Set<String> = emptySet(),
     onTogglePin: ((SurfaceInfo) -> Unit)? = null,
     onOpenTab: (workspaceId: String, surfaceId: String) -> Unit = { _, surfaceId -> onSelectSurface(surfaceId) },
@@ -177,6 +180,15 @@ fun SessionSurfaceDrawer(
                     if (groups.isNotEmpty() || nm.stale) item {
                         NeedsMeSection(nm, groups) { item -> onOpenNeedsMeItem(item); onDismissRequest() }
                     }
+                }
+                item {
+                    app.cmuxpocket.artifacts.ArtifactQuickAccess(
+                        pinned = pinnedArtifacts,
+                        onOpenList = { onDismissRequest(); onOpenArtifacts() },
+                        onOpen = { url -> onDismissRequest(); onOpenArtifact(url) },
+                        rowColor = C.sheetRow,
+                        textColor = C.ink,
+                    )
                 }
                 val pinned = pinnedTabs(pinnedKeys, workspaces)
                 if (pinned.isNotEmpty()) item {

@@ -53,7 +53,7 @@ async fn serves_embedded_files() {
     assert!(!r.contains("frame-src"), "{r}");
     assert!(http(port, &get("/web/app.js")).await.contains("text/javascript"));
     assert!(http(port, &get("/web/style.css")).await.contains("text/css"));
-    for f in ["chat", "markdown", "chatlogic", "dialog", "usage", "needsme", "settings", "preview", "files"] {
+    for f in ["chat", "markdown", "chatlogic", "dialog", "usage", "needsme", "settings", "preview", "files", "artifacts"] {
         assert!(http(port, &get(&format!("/web/{f}.js"))).await.contains("text/javascript"), "{f}");
     }
     assert!(status(&http(port, &get("/?x=1")).await).contains("200"));

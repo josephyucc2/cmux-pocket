@@ -393,6 +393,36 @@ fn write_usage_fixtures(tmp: &Path, home: &Path) -> (PathBuf, PathBuf) {
     (script("claude-quota.sh", CLAUDE_QUOTA), script("codex-quota.sh", CODEX_QUOTA))
 }
 
+/// Transcripts with artifacts under the fake HOME: the main account's and one worker account's.
+fn write_artifact_fixtures(home: &Path) {
+    let url = |id: &str| format!("https://claude.ai/artifact/{id}");
+    // Claude Code stores some tool results as JSON text inside a tool_result block.
+    let as_text = |day: u32, v: Value| {
+        json!({"type":"user","timestamp":format!("2026-11-{day}T10:00:00.000Z"),"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"toolu_a","content":[{"type":"text","text":v.to_string()}]}]}})
+    };
+    let published = |day: u32, id: &str, title: &str| {
+        json!({"type":"user","timestamp":format!("2026-11-{day}T10:00:00.000Z"),"toolUseResult":{"url":url(id),"title":title}})
+    };
+    let main = [
+        json!({"type":"user","timestamp":"2026-11-28T23:41:00.000Z","toolUseResult":{"artifacts":[
+            {"title":"共編 UX 提案","url":url("TvHjfGudSVj9Kzh58uZn5p"),"updatedAt":"2026-11-28T23:40:44Z"}]}}),
+        as_text(27, json!({"title":"<untrusted-document-fb727d1ad954>開會時怎麼用情境盤點表</untrusted-document-fb727d1ad954>",
+            "url":url("8eEnrxVLz91CTy8NyQCYyf"),"version":3})),
+        published(25, "HostileImgTitle0000001", "<img src=x onerror=window.__xss=1>惡意標題"),
+        published(24, "HostileRtlTitle0000001", "安全\u{202E}gnp.exe"),
+        published(23, "HostileLongTitle000001", &"長".repeat(1700)),
+        json!({"type":"user","timestamp":"2026-11-22T10:00:00.000Z","toolUseResult":{"url":url("UntitledArtifact000001")}}),
+    ];
+    let worker = [published(26, "WorkerArtifact00000001", "worker 產的報告")];
+    for (account, lines) in [(".claude", &main[..]), (".claude-b", &worker[..])] {
+        let dir = home.join(account).join("projects/-mock-artifacts");
+        std::fs::create_dir_all(&dir).expect("artifact dir");
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.join("artifacts.jsonl"), text).expect("artifact transcript");
+    }
+}
+
 /// Fake pbcopy / osascript: each call appends one JSON line to clipboard-calls.jsonl next to the scripts.
 /// pbcopy: {"cmd":"pbcopy","stdin_b64":"<base64 of stdin>"}; osascript: {"cmd":"osascript","argv_b64":["<base64 of each arg>",..]}.
 /// Base64 keeps CJK text and quotes safe in plain sh; decode with Buffer.from(s,'base64').toString().
@@ -585,7 +615,11 @@ async fn fake_claude(backend: Arc<MockCmuxBackend>, gateway: Arc<CmuxGateway>, n
                 phase = Phase::Menu(saved);
             } else {
                 let short: String = d.chars().take(40).collect();
-                let reply = format!("收到：{short}\n\n- 我會先檢查 `src/LevelEditor.ts`\n- 再回報結果");
+                let reply = if d == "給我 artifact 連結" {
+                    "做好了：[開會時怎麼用情境盤點表](https://claude.ai/artifact/8eEnrxVLz91CTy8NyQCYyf)".to_string()
+                } else {
+                    format!("收到：{short}\n\n- 我會先檢查 `src/LevelEditor.ts`\n- 再回報結果")
+                };
                 t.assistant(vec![thinking("先理解需求，再回覆。"), text(&reply)]);
                 set_life(&backend, agent_lifecycle::IDLE);
                 completed(reply).await;
@@ -609,6 +643,7 @@ async fn run(tmp: PathBuf, home: PathBuf) {
     let token = std::env::var("WEB_MOCK_TOKEN").unwrap_or_else(|_| "mock-token".into());
     let missing = tmp.join("no-such-command");
     let (quota, codex_quota) = write_usage_fixtures(&tmp, &home);
+    write_artifact_fixtures(&home);
 
     let backend = Arc::new(MockCmuxBackend::new());
     backend.set_frame_override("surf-main-1", Some(rich_frame()));
