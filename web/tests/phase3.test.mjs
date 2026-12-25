@@ -42,9 +42,9 @@ test('needs-me parse / group / badge / stale (NeedsMeLogic.kt)', () => {
     { category: 'stuck', label: '卡住', kind: 'worker', cwd: '/w', surface: { id: null, title: 'w' }, workspace: { id: null, title: '/w' } },
     { category: 'waiting', label: '等你回覆', surface: { id: 'U2', title: 'B' }, workspace: { title: 'WS' }, since: '2026-12-09T10:05:00Z' },
     { category: 'waiting', surface: { id: 'U1' }, since: '2026-12-09T10:00:00Z' },
-    { category: 'weird' }, { label: 'no category' }, 'x',
+    { category: 'weird' }, { category: 'done' }, { label: 'no category' }, 'x',
   ] });
-  assert.equal(s.items.length, 4);
+  assert.equal(s.items.length, 5); // unknown categories parse, but are never grouped
   const g = groupNeedsMe(s);
   assert.deepEqual(g.map(([t, r]) => [t, r.length]), [['等你回覆', 2], ['卡住', 1]]);
   assert.equal(g[0][1][0].surfaceId, 'U1', 'oldest first');
@@ -70,9 +70,10 @@ test('alerts: keys, cancel, kinds, completion text', () => {
   assert.deepEqual(a.fresh.map(([k]) => k), ['U1|waiting|t']);
   assert.deepEqual([...a.live], ['U1|waiting|t']);
   assert.deepEqual(keysToCancel(new Set(['U1|waiting|t', 'old']), a.live), ['old']);
-  const on = (k) => k !== 'done';
+  const on = (k) => k !== 'long';
   assert.equal(notifKindOf('waiting', on), 'waiting');
-  assert.equal(notifKindOf('done', on), null);
+  assert.equal(notifKindOf('long', on), null);
+  assert.equal(notifKindOf('done', () => true), null);
   assert.equal(notifKindOf('completion', on), null);
   assert.equal(notifKindOf('nope', on), null);
   assert.deepEqual(completionText({ agent_kind: 'claude', body: ' 好了 ' }, 'WS › #1 a'), { title: 'WS › #1 a', body: '好了' });
@@ -82,11 +83,12 @@ test('alerts: keys, cancel, kinds, completion text', () => {
 
 test('settings normalize + zoom step', () => {
   assert.deepEqual(normalize(null), { ...DEFAULTS, kinds: { ...DEFAULTS.kinds } });
-  assert.equal(DEFAULTS.kinds.done, false);
+  assert.equal(DEFAULTS.kinds.long, false);
   assert.equal(DEFAULTS.notify, false, 'never on by default: permission is asked only from the toggle');
-  const s = normalize({ notify: 'yes', kinds: { done: true, bogus: true, waiting: 1 }, zoom: { size: 99 }, claudeView: 'x' });
+  const s = normalize({ notify: 'yes', kinds: { long: true, done: true, bogus: true, waiting: 1 }, zoom: { size: 99 }, claudeView: 'x' });
   assert.equal(s.notify, false);
-  assert.equal(s.kinds.done, true);
+  assert.equal(s.kinds.long, true);
+  assert.equal('done' in s.kinds, false, 'a stored toggle of the removed kind is dropped');
   assert.equal(s.kinds.waiting, true);
   assert.equal('bogus' in s.kinds, false);
   assert.deepEqual(s.zoom, { size: 32 });

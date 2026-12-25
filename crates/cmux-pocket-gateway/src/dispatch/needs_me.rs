@@ -65,7 +65,8 @@ fn convert(raw: Option<&Value>, now: i64) -> Value {
     let items: Vec<Value> = raw
         .get("items")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|i| i.is_object()).take(MAX_ITEMS).map(item).collect())
+        // "done" is for the collector's other readers only; clients never see it.
+        .map(|a| a.iter().filter(|i| i.is_object() && i["category"] != "done").take(MAX_ITEMS).map(item).collect())
         .unwrap_or_default();
     json!({"updatedAt": updated_at, "stale": !fresh, "items": items})
 }
@@ -93,7 +94,7 @@ fn alert_key(i: &Value) -> Option<String> {
 
 fn alertable(i: &Value, now: i64) -> bool {
     match i["category"].as_str() {
-        Some("stuck" | "done" | "long") => true,
+        Some("stuck" | "long") => true,
         Some("waiting") => i["since"]
             .as_str()
             .and_then(iso_epoch)
@@ -406,15 +407,23 @@ mod tests {
     }
 
     #[test]
-    fn done_and_long_alert_immediately() {
+    fn done_items_are_dropped_before_the_cap() {
+        let mut items = vec![json!({"category":"done"}); MAX_ITEMS];
+        items.push(json!({"category":"stuck"}));
+        let r = convert(Some(&json!({"updatedAt":T0,"items":items})), t0());
+        assert_eq!(r["items"].as_array().unwrap().len(), 1);
+        assert_eq!(r["items"][0]["category"], "stuck");
+    }
+
+    #[test]
+    fn long_alerts_immediately() {
         let mut n = HashSet::new();
         let t = iso_epoch("2026-12-09T10:00:00.000Z").unwrap();
-        let d = it("done", Some("S3"), "2026-12-09T10:00:00.000Z");
         let l = it("long", Some("S4"), "2026-12-09T10:00:00.000Z");
         let w = it("waiting", Some("S1"), "2026-12-09T10:00:00.000Z");
-        let a = alert_round(&[d, l, w.clone()], t, &mut n).unwrap();
+        let a = alert_round(&[l, w.clone()], t, &mut n).unwrap();
         let cats: Vec<&str> = a["fresh"].as_array().unwrap().iter().map(|i| i["category"].as_str().unwrap()).collect();
-        assert_eq!(cats, ["done", "long"]);
+        assert_eq!(cats, ["long"]);
         assert!(alert_round(&[w.clone()], t + 179, &mut n).is_some_and(|a| a["fresh"].as_array().unwrap().is_empty()));
         assert_eq!(alert_round(&[w], t + 180, &mut n).unwrap()["fresh"][0]["category"], "waiting");
     }

@@ -22,8 +22,9 @@ class NotifKindTest {
     }
 
     @Test fun switchesDecideWhatPosts() {
-        val on = setOf(NotifKind.DONE, NotifKind.LONG)
-        assertEquals(NotifKind.DONE, needsMeNotifKind("done") { it in on })
+        val on = setOf(NotifKind.STUCK, NotifKind.LONG)
+        assertEquals(NotifKind.STUCK, needsMeNotifKind("stuck") { it in on })
+        assertNull(needsMeNotifKind("done") { true })
         assertEquals(NotifKind.LONG, needsMeNotifKind("long") { it in on })
         assertNull(needsMeNotifKind("waiting") { it in on })
     }

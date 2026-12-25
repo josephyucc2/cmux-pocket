@@ -37,7 +37,7 @@ class NeedsMeLogicTest {
 
     @Test fun groupsOrderedEmptyOmittedUnknownDroppedSorted() {
         val st = parse(
-            """{"stale":false,"items":[${item("long", null)},${item("bogus", null)},
+            """{"stale":false,"items":[${item("long", null)},${item("bogus", null)},${item("done", null)},
             ${item("waiting", "2026-12-09T09:55:00Z")},${item("waiting", null)},${item("waiting", "2026-12-09T09:00:00Z")}]}""",
         )
         val g = groupNeedsMe(st)

@@ -80,12 +80,11 @@ class SurfaceNavTest {
             ),
         )
         val menu = quickSwitchMenu(needs, listOf("u-4", "u-2", "u-3", "5"), all, currentId = "1", nowMillis = now)
-        assertEquals(listOf("4", "2"), menu.pending.map { it.surfaceId })
+        assertEquals(listOf("4"), menu.pending.map { it.surfaceId }) // "done" is ignored
         assertEquals("B / Claude Code", menu.pending[0].title)
         assertEquals("等你回覆 · 已等 12 分", menu.pending[0].detail)
-        assertEquals("做完待看", menu.pending[1].detail)
-        assertEquals(listOf("3", "5"), menu.recent.map { it.surfaceId })
-        assertEquals(QuickSwitchItem("wa", "3", "3", "A"), menu.recent[0])
+        assertEquals(listOf("2", "3", "5"), menu.recent.map { it.surfaceId })
+        assertEquals(QuickSwitchItem("wa", "3", "3", "A"), menu.recent[1])
         assertTrue(quickSwitchMenu(null, emptyList(), all, "1", now).pending.isEmpty())
     }
 }

@@ -2,11 +2,11 @@
 // AgentCompletionNotifications.kt, NeedsMeAlertNotifications.kt). Pure helpers first; no DOM at import time.
 
 /** Fixed display order of the categories. */
-export const NEEDS_GROUPS = [['waiting', '等你回覆'], ['stuck', '卡住'], ['done', '做完待看'], ['long', '跑太久']];
+export const NEEDS_GROUPS = [['waiting', '等你回覆'], ['stuck', '卡住'], ['long', '跑太久']];
 /** Notification kinds with Android's defaults (NotifKind.kt). */
 export const NOTIF_KINDS = [
   ['completion', '任務完成', true], ['waiting', '等你回覆', true], ['stuck', '卡住', true],
-  ['done', '做完待看', false], ['long', '跑太久', false],
+  ['long', '跑太久', false],
 ];
 
 const str = (v) => (typeof v === 'string' ? v : null);

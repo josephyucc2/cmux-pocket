@@ -31,7 +31,7 @@ object AgentCompletionNotifications {
     const val extraWorkspaceId = "app.cmuxpocket.extra.WORKSPACE_ID"
     const val extraSurfaceId = "app.cmuxpocket.extra.SURFACE_ID"
 
-    /** Creates one heads-up channel per [NotifKind] and drops the old IMPORTANCE_DEFAULT ones. */
+    /** Creates one heads-up channel per [NotifKind] and deletes retired channels (old IMPORTANCE_DEFAULT ones, notif-done). */
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java)

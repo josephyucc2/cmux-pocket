@@ -732,7 +732,6 @@ private fun NeedsMeSection(
             val color = when (title) {
                 "等你回覆" -> C.clay
                 "卡住" -> C.red
-                "做完待看" -> C.green
                 else -> C.amber
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 2.dp, top = 4.dp)) {

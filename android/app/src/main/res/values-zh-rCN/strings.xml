@@ -131,7 +131,6 @@
     <string name="notif_kind_completion">任务完成</string>
     <string name="notif_kind_waiting">等你回复</string>
     <string name="notif_kind_stuck">卡住</string>
-    <string name="notif_kind_done">做完待看</string>
     <string name="notif_kind_long">跑太久</string>
     <string name="settings_notif_kinds">弹出通知</string>
     <string name="settings_notif_while_foreground">App 开着时也弹通知</string>

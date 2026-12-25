@@ -134,7 +134,6 @@
     <string name="notif_kind_completion">Task complete</string>
     <string name="notif_kind_waiting">Waiting for your reply</string>
     <string name="notif_kind_stuck">Stuck</string>
-    <string name="notif_kind_done">Done, not yet viewed</string>
     <string name="notif_kind_long">Running too long</string>
     <string name="settings_notif_kinds">Pop-up notifications</string>
     <string name="settings_notif_while_foreground">Notify while the app is open</string>

@@ -31,7 +31,6 @@ data class NeedsMeState(val updatedAt: String?, val stale: Boolean, val items: L
 val needsMeGroups: List<Pair<String, String>> = listOf(
     "waiting" to "等你回覆",
     "stuck" to "卡住",
-    "done" to "做完待看",
     "long" to "跑太久",
 )
 

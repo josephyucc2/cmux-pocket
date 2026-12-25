@@ -578,9 +578,9 @@ try {
   await js("document.getElementById('usage-close').click(); true");
 
   // ---------- phase 3: needs-me board + notifications ----------
-  check("needs-me badge + sidebar tags", await until("document.getElementById('needs-badge').textContent==='1' && [...document.querySelectorAll('.surf')].some(r => r.textContent.includes('android-app') && r.querySelector('.ntag.long')) && [...document.querySelectorAll('.surf')].some(r => r.textContent.includes('Claude 關卡編輯器') && r.querySelector('.ntag.done'))", 10000), await js("[document.getElementById('needs-badge').textContent, [...document.querySelectorAll('.ntag')].map(t => t.textContent)]"));
+  check("needs-me badge + sidebar tags", await until("document.getElementById('needs-badge').textContent==='1' && [...document.querySelectorAll('.surf')].some(r => r.textContent.includes('android-app') && r.querySelector('.ntag.long')) && [...document.querySelectorAll('.surf')].some(r => r.textContent.includes('Claude 關卡編輯器')) && !document.querySelector('.ntag.done')", 10000), await js("[document.getElementById('needs-badge').textContent, [...document.querySelectorAll('.ntag')].map(t => t.textContent)]"));
   await js("document.getElementById('needs-btn').click(); true");
-  check("待我處理 list grouped", await until("[...document.querySelectorAll('#needs .n-group')].map(h => h.textContent.replace(/（.*/, '')).join(',')==='卡住,做完待看,跑太久'") && await js("document.getElementById('needs-body').textContent.includes('/Users/dev/worker-a')"), await js("document.getElementById('needs-body').textContent"));
+  check("待我處理 list grouped", await until("[...document.querySelectorAll('#needs .n-group')].map(h => h.textContent.replace(/（.*/, '')).join(',')==='卡住,跑太久'") && await js("document.getElementById('needs-body').textContent.includes('/Users/dev/worker-a')"), await js("document.getElementById('needs-body').textContent"));
   await shot("26-needs");
   await js("[...document.querySelectorAll('#needs .n-item.go')].find(b => b.textContent.includes('android-app')).click(); true");
   check("needs-me row opens its tab", await until("document.getElementById('needs').classList.contains('hidden') && document.querySelector('.surf.sel') && document.querySelector('.surf.sel').textContent.includes('android-app')"));
